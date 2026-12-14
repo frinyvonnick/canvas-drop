@@ -196,3 +196,21 @@ describe("CDN hosts against the page policy in loadConfig (T1 merged)", () => {
     ).toEqual(["cdn.jsdelivr.net"]);
   });
 });
+
+describe("CDN hosts against the production page policy (no false refusal)", () => {
+  // The page policy served in production on 14/12 (Traefik label `canvas-drop-pages-csp`,
+  // Snotra `docs/reference/plan-installation-canvas-drop.md`), the T1 starting value.
+  const productionPolicy =
+    "default-src 'none'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://unpkg.com https://cdn.tailwindcss.com https://code.jquery.com https://cdn.plot.ly; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://unpkg.com; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://unpkg.com; img-src 'self' data: blob: https://yvonnickfrin.page; media-src 'self' data: blob: https://yvonnickfrin.page; connect-src 'self' https://yvonnickfrin.page wss://yvonnickfrin.page; form-action 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'self' https://yvonnickfrin.page";
+  const productionCdnHosts =
+    "cdnjs.cloudflare.com cdn.jsdelivr.net unpkg.com cdn.tailwindcss.com code.jquery.com cdn.plot.ly fonts.googleapis.com fonts.gstatic.com";
+
+  it("accepts every CDN host of the production policy", () => {
+    expect(
+      loadConfig({
+        CANVAS_DROP_PAGE_CSP: productionPolicy,
+        CANVAS_DROP_VERIFY_CDN_HOSTS: productionCdnHosts,
+      }).verify.cdnHosts,
+    ).toEqual(productionCdnHosts.split(" "));
+  });
+});

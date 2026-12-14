@@ -147,10 +147,11 @@ adresse perd sa requête et son fragment, et l'adresse d'entrée de T2 comme les
   refus de la politique dans `consoleErrors`, comme la console d'un visiteur. Il ne glisse
   aucun script dans la page ; titre, capture, console et requêtes passent hors de la
   politique (test en vrai Chromium `apps/server/src/verify/page-policy.integration.test.ts`).
-- Seuls l'hôte de la page et les CDN de `CANVAS_DROP_VERIFY_CDN_HOSTS` sont joignables, en
-  lecture (`GET`, `HEAD`). Une écriture vers la page reçoit une réponse vide `204` simulée,
-  avec les en-têtes CORS de l'origine qui écrit, et reste notée dans `blocked`, raison
-  `write` : la page continue comme chez un visiteur, et rien n'est écrit. Une requête vers un
+- Seuls l'hôte de base, ses sous-domaines (les pages) et les CDN de
+  `CANVAS_DROP_VERIFY_CDN_HOSTS` sont joignables, en lecture (`GET`, `HEAD`). Une écriture
+  vers un hôte permis reçoit une réponse vide `204` simulée, avec les en-têtes CORS de
+  l'origine qui écrit, et reste notée dans `blocked`, raison `write` : la page continue
+  comme chez un visiteur, et rien n'est écrit. Une requête vers un
   autre hôte est abandonnée.
 - Les `SharedWorker` sont coupés au lancement (`--disable-blink-features=SharedWorker`) : leurs
   requêtes ne passent pas par `context.route`, et un `POST` en partait vers la page, mesuré en
@@ -199,6 +200,11 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
 - **VC1 ne vérifie que les pages publiques.** Une page privée rend `PRIVATE_NEEDS_EMBED`
   jusqu'à VC2, qui la remplacera par le passage par le lien d'entrée
   (`loadError: EMBED_ENTRY_FAILED` en cas d'échec).
+- **Contrôle des CDN au démarrage, au plus près.** Il lit les hôtes de toutes les sources
+  `https://` de `CANVAS_DROP_PAGE_CSP`, `frame-ancestors` compris, et ne comprend ni joker
+  (`https://*.exemple.com`) ni source sans schéma : un hôte couvert par eux seuls fait refuser le démarrage. La
+  politique de prod n'en a pas (test `packages/shared/src/config/verify-env.test.ts`), et
+  Chromium applique de toute façon la politique de la page.
 - **Révision du catalogue.** `CATALOG_REVISION` compte le descripteur de `verify_canvas` même
   avec `CANVAS_DROP_VERIFY=off` : elle est stable, mais diffère de celle de l'amont.
 - **Règles de spéculation.** `<script type="speculationrules">` fait des `GET` vers les hôtes
@@ -232,7 +238,7 @@ porte le commentaire `fork (snotra)` ou `fork (snotra) VC1`.
 |---|---|---|
 | `packages/shared/src/config/env.ts` | import de `embed-env.js` ; variables `CANVAS_DROP_PAGE_CSP` et `CANVAS_DROP_EMBED_*` dans le schéma ; contrôles dans le `superRefine` ; `pageCsp` et `embed` dans l'objet rendu | import de `verify-env.js` ; `...VERIFY_ENV_SHAPE` après `CANVAS_DROP_SCREENSHOTS_MAX_ATTEMPTS` ; `checkVerifyEnv(r, ctx, r.CANVAS_DROP_PAGE_CSP)` en tête du `superRefine` ; `verify: verifyConfigOf(r)` après `mcp` |
 | `packages/shared/src/index.ts` | — | `export * from "./config/verify-env.js";` |
-| `apps/server/src/app.ts` | `pagePolicy` en tête de chaîne ; route d'entrée et résolveur de session de cadre | — |
+| `apps/server/src/app.ts` | `pagePolicy` juste après le middleware qui pose `config` ; route d'entrée et résolveur de session de cadre | — |
 | `apps/server/src/index.ts` | `assertPagePolicyConfigured(config)` après `loadConfig()` | `await startVerify(config, …chromium)` après `createLogger(config)` |
 | `apps/server/src/mcp/tool-roles.ts` | `create_embed_link: "any"` | `verify_canvas: "editor"`, après `inspect_version` |
 | `apps/server/src/mcp/tool-descriptors.ts` | entrée `create_embed_link` | import de `verifyCanvasDescriptor` ; entrée `verify_canvas` en fin de table |
