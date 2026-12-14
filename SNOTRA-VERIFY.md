@@ -43,8 +43,19 @@ Chaque ligne porte le commentaire `fork (snotra) VC1`.
 
 - `CATALOG_REVISION` compte le descripteur même avec `off` : la révision est stable, mais
   diffère de celle de l'amont.
-- Un `fetch` coupé par la garde (écriture, autre hôte) que la page ne rattrape pas lève une
-  exception « Failed to fetch » : elle compte dans `consoleErrors` et met `status` à `errors`,
-  alors qu'un visiteur ne la verrait pas pour une écriture. Constaté à l'essai local.
+- Une écriture coupée par la garde (toute méthode autre que `GET` ou `HEAD`) reçoit une
+  réponse vide `204` simulée, avec les en-têtes CORS de l'origine qui écrit, et reste notée
+  dans `blocked`, raison `write` (décision du 15/12, nuit). La page continue comme chez un
+  visiteur, et rien n'est écrit. Une requête vers un autre hôte reste abandonnée.
+- Les `SharedWorker` sont coupés au lancement (`--disable-blink-features=SharedWorker`) :
+  leurs requêtes ne passent pas par `context.route`, et un `POST` en partait vers la page,
+  mesuré en vrai Chromium (Playwright 1.66).
+- Chromium ne résout aucun nom hors de la liste (`--host-resolver-rules=MAP * ~NOTFOUND`,
+  sauf les hôtes permis). Une fuite par `dns-prefetch` sans cette règle n'est pas mesurée.
+- Les règles de spéculation (`<script type="speculationrules">`) font des `GET` vers les hôtes
+  permis sans passer par `context.route` : hors budget, mais en lecture seule ; les scripts
+  de la page préchargée n'ont pas tourné à l'essai.
+- La place de vérification reste prise jusqu'à la fermeture réelle de Chromium (`closed`),
+  même quand la réponse n'attend plus ; le lancement est borné par `VERIFY_TIMEOUT_MS`.
 - L'essai local tourne en mode `path` : canvas-drop refuse le mode `subdomain` sur une base
   `localhost`, et une base nip.io échoue sur l'OAuth (« Issuer URL must be HTTPS »).

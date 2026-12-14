@@ -117,10 +117,13 @@ describe("classifyRequest (fork snotra, VC1)", () => {
 describe("verifyLaunchArgs (the capture workshop's fence)", () => {
   it("prod: everything goes to a dead proxy except the page hosts and the CDN list", () => {
     expect(verifyLaunchArgs(prod)).toEqual([
-      `--host-resolver-rules=MAP ${EGRESS_BLACKHOLE_HOST} ~NOTFOUND`,
+      // No name outside the list is resolved, not even by a DNS prefetch hint.
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE yvonnickfrin.page, EXCLUDE *.yvonnickfrin.page, EXCLUDE cdn.jsdelivr.net, EXCLUDE unpkg.com, EXCLUDE fonts.gstatic.com",
       `--proxy-server=http://${EGRESS_BLACKHOLE_HOST}:9`,
       "--proxy-bypass-list=<-loopback>;yvonnickfrin.page;*.yvonnickfrin.page;cdn.jsdelivr.net;unpkg.com;fonts.gstatic.com",
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+      // A shared worker's requests escape the context's routes: no shared worker.
+      "--disable-blink-features=SharedWorker",
     ]);
   });
 

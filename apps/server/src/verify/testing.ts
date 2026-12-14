@@ -19,7 +19,15 @@ import { createVerifyRuntime, type VerifyRuntime } from "./runtime.js";
  */
 
 export type SceneStep =
-  | { request: string; method?: string; status?: number; bytes?: number; netError?: string }
+  | {
+      request: string;
+      method?: string;
+      status?: number;
+      bytes?: number;
+      netError?: string;
+      /** The request's `Origin` header, as a cross-origin fetch sends it. */
+      origin?: string;
+    }
   | { console: string; type?: string; url?: string; line?: number }
   | { pageError: string; stack?: string }
   | { websocket: string }
@@ -37,6 +45,8 @@ export interface Scene {
   screenshots?: Uint8Array[];
   /** goto never settles: the deadline must fire. */
   hangOnLoad?: boolean;
+  /** The browser's close settles only once this does. */
+  closeGate?: Promise<void>;
 }
 
 export interface FakeTrace {
@@ -45,6 +55,7 @@ export interface FakeTrace {
   contextOptions: unknown;
   continued: string[];
   aborted: string[];
+  fulfilled: Array<{ request: string; status: number; headers: Record<string, string> }>;
   websocketsClosed: string[];
   dialogsDismissed: number;
   popupsClosed: number;
@@ -91,7 +102,11 @@ class FakeRequest implements VerifyRequest {
     private readonly navigation: boolean,
     private readonly owner: VerifyFrame | null,
     readonly bytes: number,
+    private readonly origin?: string,
   ) {}
+  async headerValue(name: string) {
+    return name.toLowerCase() === "origin" ? (this.origin ?? null) : null;
+  }
   url() {
     return this.address;
   }
@@ -124,6 +139,7 @@ export function fakeBrowser(scene: Scene): {
     contextOptions: undefined,
     continued: [],
     aborted: [],
+    fulfilled: [],
     websocketsClosed: [],
     dialogsDismissed: 0,
     popupsClosed: 0,
@@ -147,9 +163,13 @@ export function fakeBrowser(scene: Scene): {
     };
   }
 
-  /** Route one request through the context's gate; resolve whether it went out. */
+  /**
+   * Route one request through the context's gate; resolve whether it went out. A
+   * fulfilled request is answered by the gate itself, with its response events.
+   */
   async function send(request: FakeRequest): Promise<boolean> {
-    let decided: "continue" | "abort" | undefined;
+    let decided: "continue" | "abort" | "fulfill" | undefined;
+    let answered = 0;
     await gate?.({
       request: () => request,
       continue: async () => {
@@ -160,8 +180,22 @@ export function fakeBrowser(scene: Scene): {
         decided = "abort";
         trace.aborted.push(`${request.method()} ${request.url()}`);
       },
+      fulfill: async (options: { status: number; headers?: Record<string, string> }) => {
+        decided = "fulfill";
+        answered = options.status;
+        trace.fulfilled.push({
+          request: `${request.method()} ${request.url()}`,
+          status: options.status,
+          headers: options.headers ?? {},
+        });
+      },
     });
     if (decided === "continue") return true;
+    if (decided === "fulfill") {
+      emit("response", response(request, answered));
+      emit("requestfinished", request);
+      return false;
+    }
     // Playwright hands the same Request object to the route and to its events, and
     // Chromium logs the cut resource, which is not the page's own error.
     request.errorText = "net::ERR_FAILED";
@@ -188,6 +222,7 @@ export function fakeBrowser(scene: Scene): {
         false,
         mainFrame,
         step.bytes ?? 100,
+        step.origin,
       );
       if (!(await send(request))) return;
       if (step.netError) {
@@ -303,6 +338,7 @@ export function fakeBrowser(scene: Scene): {
       return context;
     },
     async close() {
+      await scene.closeGate;
       trace.browserClosed = true;
     },
   };

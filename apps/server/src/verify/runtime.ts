@@ -78,7 +78,7 @@ export function installedVerifyRuntime(): VerifyRuntime | undefined {
 /** The part of Playwright's `chromium` the verifier needs. */
 export interface ChromiumLauncher {
   executablePath(): string;
-  launch(options: { args: string[]; chromiumSandbox: boolean }): Promise<unknown>;
+  launch(options: { args: string[]; chromiumSandbox: boolean; timeout: number }): Promise<unknown>;
 }
 
 /**
@@ -107,6 +107,8 @@ export async function startVerify(
       (await chromium.launch({
         args,
         chromiumSandbox: config.screenshots.chromiumSandbox,
+        // A hanging launch ends with the call's deadline, not Playwright's own.
+        timeout: verify.limits.timeoutMs,
       })) as VerifyBrowser,
   });
   installVerifyRuntime(runtime);

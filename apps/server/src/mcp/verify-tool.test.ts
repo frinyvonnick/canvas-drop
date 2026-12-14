@@ -248,6 +248,28 @@ describe.each(DIALECTS)("verify_canvas (fork VC1) [%s]", (dialect) => {
     expect((await call(mcp, page.id)).isError).toBeFalsy();
   });
 
+  it("keeps its slot until the browser is really closed, after the answer", async () => {
+    client = await makeTestDb(dialect);
+    let finish = () => {};
+    const closed = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const fake = fakeVerifyRuntime();
+    const runtime = {
+      ...fake,
+      run: async (url: string) => ({ ...(await fake.run(url)), closed }),
+    };
+    installVerifyRuntime(runtime);
+    const { publish, owner, connect } = await setup(client);
+    const page = await publish("slow-close", "public_link");
+    expect((await call(await connect(owner.id), page.id)).isError).toBeFalsy();
+    expect(runtime.acquire()).toBeNull();
+    finish();
+    await closed;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(runtime.acquire()).toBeTypeOf("function");
+  });
+
   it("releases its slot even when the browser cannot start, with a named error", async () => {
     client = await makeTestDb(dialect);
     const runtime = createVerifyRuntime({

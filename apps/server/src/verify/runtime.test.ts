@@ -106,7 +106,7 @@ describe("startVerify", () => {
     expect(installedVerifyRuntime()).toBeUndefined();
   });
 
-  it("installs a runtime when on with Chromium, launching with the sandbox setting", async () => {
+  it("installs a runtime when on with Chromium, launching with the sandbox setting and the deadline", async () => {
     const chromium = chromiumAt("/ms-playwright/chrome");
     const runtime = await startVerify(
       configOn,
@@ -119,6 +119,8 @@ describe("startVerify", () => {
       {
         args: verifyLaunchArgs(runtime?.allowed ?? ({} as never)),
         chromiumSandbox: config.screenshots.chromiumSandbox,
+        // A hanging launch ends with the call's deadline, not Playwright's own.
+        timeout: configOn.verify.limits.timeoutMs,
       },
     ]);
   });

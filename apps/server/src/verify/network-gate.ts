@@ -64,6 +64,9 @@ export function classifyRequest(
  * that cannot be reached, except the allowed hosts. `<-loopback>` drops the implicit
  * loopback bypass, so the machine's other ports are fenced too; an IP written in clear
  * is in no exception and fails at the proxy. WebRTC may not send UDP outside the proxy.
+ * No name outside the list is resolved, so a DNS prefetch hint cannot carry data out
+ * through a lookup. Shared workers are switched off: their requests do not pass the
+ * context's routes, so they would escape the write gate (measured in real Chromium).
  */
 export function verifyLaunchArgs(allowed: AllowedHosts): string[] {
   const port = allowed.port ? `:${allowed.port}` : "";
@@ -72,10 +75,12 @@ export function verifyLaunchArgs(allowed: AllowedHosts): string[] {
     `*.${allowed.baseHost}${port}`,
     ...allowed.cdnHosts,
   ];
+  const resolved = [allowed.baseHost, `*.${allowed.baseHost}`, ...allowed.cdnHosts];
   return [
-    `--host-resolver-rules=MAP ${EGRESS_BLACKHOLE_HOST} ~NOTFOUND`,
+    `--host-resolver-rules=MAP * ~NOTFOUND, ${resolved.map((host) => `EXCLUDE ${host}`).join(", ")}`,
     `--proxy-server=http://${EGRESS_BLACKHOLE_HOST}:9`,
     `--proxy-bypass-list=<-loopback>;${direct.join(";")}`,
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--disable-blink-features=SharedWorker",
   ];
 }

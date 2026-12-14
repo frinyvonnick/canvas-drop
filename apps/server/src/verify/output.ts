@@ -12,7 +12,7 @@ import { z } from "zod";
 /** The embed entry route of T2 (`embed/frame-session.ts` on the snotra branch). */
 export const EMBED_ENTRY_PATH = "/.well-known/canvas-drop/embed";
 /** The link and session token prefixes of T2 (`embed/token.ts` on the snotra branch). */
-const EMBED_TOKEN_PATTERN = /\b(?:cdl1|cds1)[A-Za-z0-9._~-]*/g;
+const EMBED_TOKEN_PATTERN = /(?:cdl1|cds1)[A-Za-z0-9._~-]*/g;
 const REDACTED = "[retiré]";
 const ADDRESS_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>()`]+/gi;
 

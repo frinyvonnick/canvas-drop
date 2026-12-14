@@ -79,8 +79,12 @@ export function registerVerifyTool(
 
     const release = runtime.acquire();
     if (!release) return fail("VERIFY_BUSY: another verification is running; retry in a moment");
+    // The slot is held until the browser is really closed, past the answer if need be.
+    let closed: Promise<void> | undefined;
     try {
-      const { report, image } = await runtime.run(canvasUrl(deps.config, canvas.slug));
+      const run = await runtime.run(canvasUrl(deps.config, canvas.slug));
+      closed = run.closed;
+      const { report, image } = run;
       const out: VerifyToolOutput = { canvasId: canvas.id, version: version.number, ...report };
       deps.audit.recordAudit({
         action: "canvas_verify",
@@ -110,7 +114,8 @@ export function registerVerifyTool(
       }
       throw error;
     } finally {
-      release();
+      if (closed) void closed.finally(release);
+      else release();
     }
   });
 }

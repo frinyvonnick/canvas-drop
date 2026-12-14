@@ -16,7 +16,9 @@ import { scrubText, scrubUrl, type VerifyReport } from "./output.js";
  * VPS). Every request of the browser context (page, frames, workers, popups) passes
  * the gate of `network-gate.ts`, plus two rules of its own: the main frame may not
  * leave the page's origin once the page is reached (`navigation`), and a popup's
- * requests are cut the same way. WebSockets, dialogs, downloads and service workers
+ * requests are cut the same way. A write the gate cuts is answered with an empty 204,
+ * as if it had worked: the page goes on as a visitor's would, and nothing is written.
+ * Any other cut request is aborted. WebSockets, dialogs, downloads and service workers
  * are refused. The page is the public address, as a visitor opens it: no cookie, no
  * capture token.
  *
@@ -29,8 +31,13 @@ export const VERIFY_VIEWPORT = { width: 1280, height: 800 } as const;
 /** JPEG quality of the capture, then of the one retake when it is too big. */
 export const VERIFY_JPEG_QUALITY = 75;
 export const VERIFY_JPEG_RETRY_QUALITY = 50;
-/** How long a browser close may take before its handle is dropped. */
+/**
+ * How long the answer waits for the browser to close. The verification slot waits for
+ * the close itself, through `closed`.
+ */
 export const VERIFY_CLOSE_TIMEOUT_MS = 5_000;
+/** The status of the simulated answer to a cut write: empty, and a success. */
+export const VERIFY_WRITE_ANSWER_STATUS = 204;
 /**
  * Chromium's own log lines for a failed resource or a refused WebSocket: already in
  * failedRequests or blocked (every WebSocket is cut). A page policy refusal
@@ -49,6 +56,7 @@ export interface VerifyRequest {
   /** Throws for a worker's request, which has no frame. */
   frame(): VerifyFrame;
   failure(): { errorText: string } | null;
+  headerValue(name: string): Promise<string | null>;
   sizes(): Promise<{ responseBodySize: number; responseHeadersSize: number }>;
 }
 export interface VerifyResponse {
@@ -60,6 +68,7 @@ export interface VerifyRoute {
   request(): VerifyRequest;
   continue(): Promise<void>;
   abort(errorCode?: string): Promise<void>;
+  fulfill(options: { status: number; headers?: Record<string, string> }): Promise<void>;
 }
 export interface VerifyWebSocketRoute {
   url(): string;
@@ -122,12 +131,19 @@ export interface VerifyInput {
   launch: () => Promise<VerifyBrowser>;
   allowed: AllowedHosts;
   limits: VerifyLimits;
+  /** How long the answer waits for the close; {@link VERIFY_CLOSE_TIMEOUT_MS} by default. */
+  closeTimeoutMs?: number;
 }
 
 export interface VerifyRunResult {
   report: VerifyReport;
   /** The JPEG, absent when it could not be taken or stayed too big. */
   image?: Uint8Array;
+  /**
+   * Settles once the browser is really closed, even when the answer stopped waiting
+   * (a launch past the deadline, a slow close). The verification slot is held until then.
+   */
+  closed: Promise<void>;
 }
 
 /** Everything the page shows during the run; read even after a timeout. */
@@ -194,15 +210,27 @@ function hostOf(address: string): string {
   return URL.parse(address)?.hostname ?? "";
 }
 
-async function closeWithin(resource: { close(): Promise<void> }, ms: number): Promise<void> {
+/** `promise`, or `fallback` once `ms` have passed. */
+async function within<T, F>(promise: Promise<T>, ms: number, fallback: F): Promise<T | F> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    resource.close().catch(() => {}),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, ms);
-    }),
-  ]);
-  clearTimeout(timer);
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<F>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** CORS headers for a simulated answer to a cross-origin write, the page API's case. */
+async function writeAnswerHeaders(request: VerifyRequest): Promise<Record<string, string>> {
+  const origin = await request.headerValue("origin").catch(() => null);
+  return origin
+    ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true" }
+    : {};
 }
 
 export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
@@ -326,6 +354,11 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       if (decision.allow) return route.continue().catch(() => {});
       cut.add(request);
       seen.block(decision.host, decision.reason);
+      if (decision.reason === "write") {
+        return writeAnswerHeaders(request)
+          .then((headers) => route.fulfill({ status: VERIFY_WRITE_ANSWER_STATUS, headers }))
+          .catch(() => {});
+      }
       return route.abort("blockedbyclient").catch(() => {});
     });
     await context.routeWebSocket(/.*/, (socket) => {
@@ -368,23 +401,25 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   const totals = seen.totals();
   // Closing the browser ends whatever the timed-out drive still awaits.
   running.catch(() => {});
+  const closeWait = input.closeTimeoutMs ?? VERIFY_CLOSE_TIMEOUT_MS;
+  let closed: Promise<void> = Promise.resolve();
   if (launching) {
     const opened = launching;
-    let wait: ReturnType<typeof setTimeout> | undefined;
-    const browser = await Promise.race([
+    // A launch still hanging past the deadline is closed whenever it ends.
+    closed = opened.then(
+      (browser) => browser.close().catch(() => {}),
+      () => {},
+    );
+    const launched = await within(
       opened.then(
-        (handle) => handle,
+        () => "launched" as const,
         () => "failed" as const,
       ),
-      new Promise<undefined>((resolve) => {
-        wait = setTimeout(() => resolve(undefined), VERIFY_CLOSE_TIMEOUT_MS);
-      }),
-    ]);
-    clearTimeout(wait);
-    if (browser === "failed") throw new VerifyLaunchError();
-    if (browser) await closeWithin(browser, VERIFY_CLOSE_TIMEOUT_MS);
-    // A launch still hanging past the deadline is closed whenever it ends.
-    else void opened.then((late) => closeWithin(late, VERIFY_CLOSE_TIMEOUT_MS)).catch(() => {});
+      closeWait,
+      "pending" as const,
+    );
+    if (launched === "failed") throw new VerifyLaunchError();
+    await within(closed, closeWait, undefined);
   }
 
   const image = !timedOut && typeof shot === "object" ? shot : undefined;
@@ -419,7 +454,7 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
           ? "SCREENSHOT_FAILED"
           : null,
   };
-  return image ? { report, image: image.image } : { report };
+  return image ? { report, image: image.image, closed } : { report, closed };
 }
 
 /** The viewport as JPEG, retaken once at a lower quality when over the cap. */
