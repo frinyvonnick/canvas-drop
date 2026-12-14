@@ -9,6 +9,7 @@ import { resolveRequest } from "../routing/resolve-request.js";
 import "./context.js";
 import {
   type EligibleUserDeps,
+  EMBED_COOKIE_PREFIX,
   embedCookieName,
   embedEnabled,
   findEligibleUser,
@@ -43,7 +44,10 @@ export function frameSessionResolver(deps: FrameSessionResolverDeps) {
       config,
     );
     if ((role !== "canvas" && role !== "platform-api") || !canvasSlug) return next();
-    if (getCookie(c, SESSION_COOKIE)) return next();
+    const cookies = getCookie(c);
+    if (cookies[SESSION_COOKIE]) return next();
+    // Most requests carry no frame cookie: they never pay the page lookup.
+    if (!Object.keys(cookies).some((name) => name.startsWith(EMBED_COOKIE_PREFIX))) return next();
 
     const canvas = await deps.canvases.findBySlug(canvasSlug);
     if (!canvas) return next();

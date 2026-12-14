@@ -16,8 +16,11 @@ export const EMBED_ENTRY_PATH = ".well-known/canvas-drop/embed";
 /** Frame cookie name. One per page, so two pages framed side by side never collide;
  *  `__Secure-` makes the browser refuse it without `Secure`. */
 export function embedCookieName(canvasId: string): string {
-  return `__Secure-cd_embed_${canvasId}`;
+  return `${EMBED_COOKIE_PREFIX}${canvasId}`;
 }
+
+/** Common start of every frame cookie name. */
+export const EMBED_COOKIE_PREFIX = "__Secure-cd_embed_";
 
 /** The integration runs only with a key and at least one framing origin. */
 export function embedEnabled(config: Config): config is Config & { embed: { secret: string } } {
