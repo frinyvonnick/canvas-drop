@@ -426,6 +426,13 @@ describe.each(DIALECTS)("embed entry and frame session (fork T2) [%s]", (dialect
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
     expect(mcp.status).toBe(401);
+    // The cookie also rides to the page host itself: platform paths stay closed there.
+    for (const path of ["/api/canvases", "/api/me", "/mcp", "/v1/canvases"]) {
+      const onPageHost = await app.request(`https://${PAGE_HOST}${path}`, {
+        headers: { host: PAGE_HOST, cookie, accept: "application/json" },
+      });
+      expect(onPageHost.status).toBe(404);
+    }
   });
 
   it("keeps a normal session when one is present", async () => {
