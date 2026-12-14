@@ -13,15 +13,15 @@ import { z } from "zod";
 export const EMBED_ENTRY_PATH = "/.well-known/canvas-drop/embed";
 /** The link and session token prefixes of T2 (`embed/token.ts` on the snotra branch). */
 const EMBED_TOKEN_PATTERN = /\b(?:cdl1|cds1)[A-Za-z0-9._~-]*/g;
-const REDACTED = "[redacted]";
+const REDACTED = "[retiré]";
 const ADDRESS_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>()`]+/gi;
 
 export const blockReasonSchema = z.enum([
   "other_host",
   "write",
   "websocket",
-  "request_limit",
-  "byte_limit",
+  "navigation",
+  "budget",
 ]);
 
 export const verifyReportSchema = z.object({
@@ -32,6 +32,10 @@ export const verifyReportSchema = z.object({
       "ok: no console error nor failed request. errors: some. load_failed: the page did not answer 200. timed_out: the time cap fell.",
     ),
   httpStatus: z.number().int().nullable(),
+  loadError: z
+    .enum(["EMBED_ENTRY_FAILED", "PAGE_LOAD_FAILED"])
+    .nullable()
+    .describe("With load_failed: a named code, never the browser's message."),
   title: z.string().describe("Untrusted page text."),
   durationMs: z.number().int().nonnegative(),
   consoleErrors: z.array(
@@ -53,10 +57,6 @@ export const verifyReportSchema = z.object({
     .array(z.object({ host: z.string(), reason: blockReasonSchema, count: z.number().int() }))
     .describe("Cut by the verifier itself, not a fault of the page."),
   truncated: z.object({ consoleErrors: z.boolean(), failedRequests: z.boolean() }),
-  totals: z.object({
-    consoleErrors: z.number().int().nonnegative(),
-    failedRequests: z.number().int().nonnegative(),
-  }),
   screenshot: z
     .object({
       mimeType: z.literal("image/jpeg"),
@@ -65,7 +65,10 @@ export const verifyReportSchema = z.object({
       bytes: z.number().int(),
     })
     .nullable(),
-  screenshotError: z.enum(["SCREENSHOT_TOO_LARGE", "SCREENSHOT_FAILED"]).optional(),
+  screenshotError: z
+    .enum(["SCREENSHOT_TOO_LARGE", "SCREENSHOT_FAILED", "TIMED_OUT"])
+    .nullable()
+    .describe("Why screenshot is null."),
 });
 
 export type VerifyReport = z.infer<typeof verifyReportSchema>;
@@ -73,6 +76,8 @@ export type VerifyReport = z.infer<typeof verifyReportSchema>;
 /** Origin and path only. An unreadable address is cut at its first `?` or `#`. */
 export function scrubUrl(address: string): string {
   const url = URL.parse(address);
+  // An embed entry address is dropped whole, not only its token.
+  if (url?.pathname.startsWith(EMBED_ENTRY_PATH)) return REDACTED;
   const bare = url
     ? `${url.origin === "null" ? `${url.protocol}//${url.host}` : url.origin}${url.pathname}`
     : (address.split(/[?#]/, 1)[0] ?? "");

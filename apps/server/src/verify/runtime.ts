@@ -1,24 +1,30 @@
 import { existsSync } from "node:fs";
-import type { Config } from "@canvas-drop/shared";
 import {
-  PAGE_POLICY_CDN_SOURCES,
-  parseVerifyConfig,
+  type Config,
+  ConfigError,
   type VerifyConfig,
-  VerifyConfigError,
   type VerifyLimits,
-} from "./config.js";
+} from "@canvas-drop/shared";
 import { type AllowedHosts, allowedHostsFor, verifyLaunchArgs } from "./network-gate.js";
 import { runVerify, type VerifyBrowser, type VerifyRunResult } from "./run.js";
 
 /**
  * Fork (snotra) VC1: the process-wide verifier, set once at startup.
  *
- * `startVerify` reads `CANVAS_DROP_VERIFY`. Off: nothing is installed, and
+ * `startVerify` reads the verify settings of the config (`CANVAS_DROP_VERIFY`). Off: nothing is installed, and
  * `verify_canvas` is never registered, so the model does not see it. On: Chromium must
  * be there, or startup stops; a broken setup is never hidden as a missing tool. The
  * MCP server is rebuilt for each request, so the tool reads the installed runtime;
  * this keeps the upstream wiring (`app.ts`, `mcp/routes.ts`) untouched.
  */
+/** The verifier cannot start as configured: startup stops, like any bad setting. */
+export class VerifyConfigError extends ConfigError {
+  override name = "VerifyConfigError";
+  constructor(problem: string) {
+    super([problem]);
+  }
+}
+
 export interface VerifyRuntime {
   limits: VerifyLimits;
   allowed: AllowedHosts;
@@ -33,7 +39,7 @@ export function createVerifyRuntime(options: {
   launch: (args: string[]) => Promise<VerifyBrowser>;
 }): VerifyRuntime {
   const { limits } = options.verify;
-  const allowed = allowedHostsFor(options.baseUrl, PAGE_POLICY_CDN_SOURCES);
+  const allowed = allowedHostsFor(options.baseUrl, options.verify.cdnHosts);
   let running = 0;
   return {
     limits,
@@ -76,17 +82,16 @@ export interface ChromiumLauncher {
 }
 
 /**
- * Read the settings, check Chromium when on, install the runtime. Throws
+ * Check Chromium when on, install the runtime. Throws
  * {@link VerifyConfigError}. Playwright is loaded only when the tool is on.
  */
 export async function startVerify(
-  config: Pick<Config, "baseUrl" | "screenshots">,
-  env: Record<string, string | undefined>,
+  config: Pick<Config, "baseUrl" | "screenshots" | "verify">,
   loadChromium: () => Promise<ChromiumLauncher>,
   exists: (path: string) => boolean = existsSync,
 ): Promise<VerifyRuntime | undefined> {
   installVerifyRuntime(undefined);
-  const verify = parseVerifyConfig(env);
+  const { verify } = config;
   if (!verify.enabled) return undefined;
   const chromium = await loadChromium();
   const executable = chromium.executablePath();

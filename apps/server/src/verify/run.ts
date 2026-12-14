@@ -1,6 +1,11 @@
+import type { VerifyLimits } from "@canvas-drop/shared";
 import sharp from "sharp";
-import type { VerifyLimits } from "./config.js";
-import { type AllowedHosts, type BlockReason, classifyRequest } from "./network-gate.js";
+import {
+  type AllowedHosts,
+  type BlockReason,
+  classifyRequest,
+  type RequestDecision,
+} from "./network-gate.js";
 import { scrubText, scrubUrl, type VerifyReport } from "./output.js";
 
 /**
@@ -8,9 +13,12 @@ import { scrubText, scrubUrl, type VerifyReport } from "./output.js";
  * person would meet: console errors, failed requests, and a JPEG of the viewport.
  *
  * A browser is launched for the call and closed after it (no idle Chromium on the
- * VPS). Every request of the page passes the gate of `network-gate.ts`; WebSockets,
- * dialogs, popups, downloads and service workers are refused. The page is the public
- * address, as a visitor opens it: no cookie, no capture token.
+ * VPS). Every request of the browser context (page, frames, workers, popups) passes
+ * the gate of `network-gate.ts`, plus two rules of its own: the main frame may not
+ * leave the page's origin once the page is reached (`navigation`), and a popup's
+ * requests are cut the same way. WebSockets, dialogs, downloads and service workers
+ * are refused. The page is the public address, as a visitor opens it: no cookie, no
+ * capture token.
  *
  * Structurally typed against the minimal Playwright surface it drives, like the
  * capture engine (`screenshots/capture.ts`), so the unit tests use a scripted page.
@@ -23,14 +31,23 @@ export const VERIFY_JPEG_QUALITY = 75;
 export const VERIFY_JPEG_RETRY_QUALITY = 50;
 /** How long a browser close may take before its handle is dropped. */
 export const VERIFY_CLOSE_TIMEOUT_MS = 5_000;
-/** Chromium's own log line for a failed resource: already in failedRequests or blocked. */
-const RESOURCE_FAILURE_LOG = "Failed to load resource";
+/**
+ * Chromium's own log lines for a failed resource or a refused WebSocket: already in
+ * failedRequests or blocked (every WebSocket is cut). A page policy refusal
+ * ("Refused to load…") is kept: a visitor meets it too.
+ */
+const BROWSER_NETWORK_LOG = /^(?:Failed to load resource\b|WebSocket connection to '[^']*' failed)/;
 
 // ── Minimal structural types (Playwright's Page, Context and Browser satisfy them) ──
+export interface VerifyFrame {
+  page(): unknown;
+}
 export interface VerifyRequest {
   url(): string;
   method(): string;
   isNavigationRequest(): boolean;
+  /** Throws for a worker's request, which has no frame. */
+  frame(): VerifyFrame;
   failure(): { errorText: string } | null;
   sizes(): Promise<{ responseBodySize: number; responseHeadersSize: number }>;
 }
@@ -60,11 +77,7 @@ export interface VerifyPage {
   on(event: "requestfailed", handler: (request: VerifyRequest) => void): void;
   on(event: "requestfinished", handler: (request: VerifyRequest) => void): void;
   on(event: "dialog", handler: (dialog: { dismiss(): Promise<void> }) => void): void;
-  route(pattern: string, handler: (route: VerifyRoute) => unknown): Promise<void>;
-  routeWebSocket(
-    pattern: RegExp,
-    handler: (socket: VerifyWebSocketRoute) => unknown,
-  ): Promise<void>;
+  mainFrame(): VerifyFrame;
   goto(
     url: string,
     options: { waitUntil: "load"; timeout: number },
@@ -78,10 +91,16 @@ export interface VerifyContextOptions {
   deviceScaleFactor: number;
   serviceWorkers: "block";
   acceptDownloads: false;
+  bypassCSP: false;
 }
 export interface VerifyContext {
   newPage(): Promise<VerifyPage>;
   on(event: "page", handler: (page: { close(): Promise<void> }) => void): void;
+  route(pattern: string, handler: (route: VerifyRoute) => unknown): Promise<void>;
+  routeWebSocket(
+    pattern: RegExp,
+    handler: (socket: VerifyWebSocketRoute) => unknown,
+  ): Promise<void>;
   close(): Promise<void>;
 }
 export interface VerifyBrowser {
@@ -137,7 +156,7 @@ function collector(limits: VerifyLimits) {
       }
     },
     block(host: string, reason: BlockReason) {
-      if (reason === "request_limit") requestsCapped = true;
+      if (reason === "budget") requestsCapped = true;
       const key = `${reason} ${host}`;
       const entry = blocked.get(key) ?? {
         host: scrubText(host, limits.maxTextChars),
@@ -157,8 +176,10 @@ function collector(limits: VerifyLimits) {
           consoleErrors: totals.consoleErrors > consoleErrors.length,
           failedRequests: requestsCapped || totals.failedRequests > failedRequests.length,
         },
-        totals: { ...totals },
       };
+    },
+    totals() {
+      return { ...totals };
     },
   };
 }
@@ -194,6 +215,9 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   let bytes = 0;
   let httpStatus: number | null = null;
   let loaded = false;
+  /** The document answered: from then on the main frame keeps the page's origin. */
+  let reached = false;
+  const pageOrigin = URL.parse(input.url)?.origin ?? "";
   let title = "";
   let shot:
     | { image: Uint8Array; width: number; height: number }
@@ -210,6 +234,7 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       deviceScaleFactor: 1,
       serviceWorkers: "block",
       acceptDownloads: false,
+      bypassCSP: false,
     });
     const page = await context.newPage();
     // Any later page is a popup opened by the canvas: closed at once.
@@ -220,7 +245,7 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       void dialog.dismiss().catch(() => {});
     });
     page.on("console", (message) => {
-      if (message.type() !== "error" || message.text().startsWith(RESOURCE_FAILURE_LOG)) return;
+      if (message.type() !== "error" || BROWSER_NETWORK_LOG.test(message.text())) return;
       const { url, lineNumber } = message.location();
       seen.consoleError({
         kind: "console",
@@ -233,6 +258,9 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       seen.consoleError({ kind: "pageerror", text: error.message, ...(source ? { source } : {}) });
     });
     page.on("response", (response) => {
+      if (response.request().isNavigationRequest() && isMainFrame(response.request())) {
+        reached = true;
+      }
       if (response.status() >= 400) {
         seen.failedRequest({
           url: response.url(),
@@ -258,22 +286,49 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
         })
         .catch(() => {});
     });
-    await page.route("**/*", (route) => {
-      const request = route.request();
-      requests++;
+    /** A worker's request has no frame; Playwright throws when asked for it. */
+    const frameOf = (request: VerifyRequest) => {
+      try {
+        return request.frame();
+      } catch {
+        return undefined;
+      }
+    };
+    const isMainFrame = (request: VerifyRequest) => frameOf(request) === page.mainFrame();
+    const decide = (request: VerifyRequest): RequestDecision => {
       const host = hostOf(request.url());
-      const decision: { allow: true } | { allow: false; reason: BlockReason; host: string } =
-        requests > limits.maxRequests
-          ? { allow: false, reason: "request_limit", host }
-          : bytes > limits.maxBytes
-            ? { allow: false, reason: "byte_limit", host }
-            : classifyRequest(allowed, { url: request.url(), method: request.method() });
+      const frame = frameOf(request);
+      // A popup lives in another page of the context: nothing of it goes out. Its first
+      // navigation comes before its frame exists, so Playwright gives it no frame.
+      if (
+        (frame && (frame.page() as unknown) !== page) ||
+        (!frame && request.isNavigationRequest())
+      ) {
+        return { allow: false, reason: "navigation", host };
+      }
+      if (
+        reached &&
+        request.isNavigationRequest() &&
+        frame === page.mainFrame() &&
+        URL.parse(request.url())?.origin !== pageOrigin
+      ) {
+        return { allow: false, reason: "navigation", host };
+      }
+      requests++;
+      if (requests > limits.maxRequests || bytes > limits.maxBytes) {
+        return { allow: false, reason: "budget", host };
+      }
+      return classifyRequest(allowed, { url: request.url(), method: request.method() });
+    };
+    await context.route("**/*", (route) => {
+      const request = route.request();
+      const decision = decide(request);
       if (decision.allow) return route.continue().catch(() => {});
       cut.add(request);
       seen.block(decision.host, decision.reason);
       return route.abort("blockedbyclient").catch(() => {});
     });
-    await page.routeWebSocket(/.*/, (socket) => {
+    await context.routeWebSocket(/.*/, (socket) => {
       seen.block(hostOf(socket.url()), "websocket");
       return socket.close().catch(() => {});
     });
@@ -310,6 +365,7 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   }
   const durationMs = Math.round(performance.now() - started);
   const snapshot = seen.snapshot();
+  const totals = seen.totals();
   // Closing the browser ends whatever the timed-out drive still awaits.
   running.catch(() => {});
   if (launching) {
@@ -336,13 +392,14 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
     ? "timed_out"
     : !loaded
       ? "load_failed"
-      : snapshot.totals.consoleErrors > 0 || snapshot.totals.failedRequests > 0
+      : totals.consoleErrors > 0 || totals.failedRequests > 0
         ? "errors"
         : "ok";
   const report: VerifyReport = {
     url: scrubUrl(input.url),
     status,
     httpStatus,
+    loadError: status === "load_failed" ? "PAGE_LOAD_FAILED" : null,
     title: seen.text(title),
     durationMs,
     ...snapshot,
@@ -354,10 +411,13 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
           bytes: image.image.length,
         }
       : null,
-    ...(!timedOut && shot === "too_large"
-      ? { screenshotError: "SCREENSHOT_TOO_LARGE" as const }
-      : {}),
-    ...(!timedOut && shot === "failed" ? { screenshotError: "SCREENSHOT_FAILED" as const } : {}),
+    screenshotError: timedOut
+      ? "TIMED_OUT"
+      : shot === "too_large"
+        ? "SCREENSHOT_TOO_LARGE"
+        : shot === "failed" || !image
+          ? "SCREENSHOT_FAILED"
+          : null,
   };
   return image ? { report, image: image.image } : { report };
 }

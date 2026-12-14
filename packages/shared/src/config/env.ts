@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { SKIN_NAMES } from "../brand/skins.js";
+import { checkVerifyEnv, VERIFY_ENV_SHAPE, verifyConfigOf } from "./verify-env.js";
 
 /**
  * Configuration surface for canvas-drop (BUILD_BRIEF.md §8.1).
@@ -168,6 +169,7 @@ const rawSchema = z
     CANVAS_DROP_SCREENSHOTS_RECYCLE_EVERY: posInt(50),
     CANVAS_DROP_SCREENSHOTS_LEASE_MS: posInt(120_000),
     CANVAS_DROP_SCREENSHOTS_MAX_ATTEMPTS: posInt(3),
+    ...VERIFY_ENV_SHAPE, // fork (snotra) VC1: verify_canvas (verify-env.ts)
     CANVAS_DROP_SCREENSHOTS_FAILED_TTL_MS: posInt(86_400_000),
     CANVAS_DROP_SCREENSHOTS_TOKEN_TTL_MS: posInt(60_000),
     CANVAS_DROP_ALLOW_MULTI_USER_PATH_MODE: bool(false),
@@ -340,6 +342,7 @@ const rawSchema = z
   .superRefine((r, ctx) => {
     const devMode = r.CANVAS_DROP_AUTH_MODE === "dev";
     const isProd = r.NODE_ENV === "production";
+    checkVerifyEnv(r, ctx); // fork (snotra) VC1
 
     // dev auth auto-logs-in a fake admin with zero credentials — it must never
     // run in production, where it would authenticate every anonymous request as
@@ -561,6 +564,7 @@ const rawSchema = z
       },
       realtimeEnabled: r.CANVAS_DROP_REALTIME === "on",
       mcp: { enabled: r.CANVAS_DROP_MCP === "on" },
+      verify: verifyConfigOf(r), // fork (snotra) VC1
       screenshots: {
         // ENV layer = AVAILABILITY only (Chromium present / master enable). Whether the
         // feature actually runs is `available AND adminEnabled` — see

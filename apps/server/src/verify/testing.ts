@@ -1,17 +1,21 @@
+import { loadConfig } from "@canvas-drop/shared";
 import sharp from "sharp";
 import type {
   VerifyBrowser,
   VerifyConsoleMessage,
   VerifyContext,
+  VerifyFrame,
   VerifyPage,
   VerifyRequest,
   VerifyResponse,
 } from "./run.js";
+import { createVerifyRuntime, type VerifyRuntime } from "./runtime.js";
 
 /**
- * A scripted stand-in for Playwright, in the shape `runVerify` drives. A scene lists
- * what the page does once loaded; the fake routes each request through the page's
- * gate exactly like Chromium, then emits the events a real page would.
+ * A scripted stand-in for Playwright, in the shape `runVerify` drives (the capture
+ * workshop's `CapturePage`, widened to the context routes, WebSockets and events). A
+ * scene lists what the page does once loaded; the fake routes each request through the
+ * context's gate exactly like Chromium, then emits the events a real page would.
  */
 
 export type SceneStep =
@@ -20,7 +24,8 @@ export type SceneStep =
   | { pageError: string; stack?: string }
   | { websocket: string }
   | { dialog: true }
-  | { popup: true }
+  | { popup: string }
+  | { worker: string; method?: string }
   | { navigate: string };
 
 export interface Scene {
@@ -47,6 +52,27 @@ export interface FakeTrace {
   screenshotQualities: number[];
 }
 
+/** A verifier whose browser plays `scene`, recording the addresses it opened. */
+export function fakeVerifyRuntime(
+  scene: Scene = {},
+  env: Record<string, string> = {},
+): VerifyRuntime & { opened: string[] } {
+  const opened: string[] = [];
+  const runtime = createVerifyRuntime({
+    baseUrl: "https://canvases.example.com",
+    verify: loadConfig({ CANVAS_DROP_VERIFY: "on", ...env }).verify,
+    launch: () => fakeBrowser(scene).launch(),
+  });
+  return {
+    ...runtime,
+    opened,
+    run: (url) => {
+      opened.push(url);
+      return runtime.run(url);
+    },
+  };
+}
+
 export async function jpeg(width = 1280, height = 800, quality = 75): Promise<Uint8Array> {
   return new Uint8Array(
     await sharp({ create: { width, height, channels: 3, background: "#3a7" } })
@@ -58,12 +84,13 @@ export async function jpeg(width = 1280, height = 800, quality = 75): Promise<Ui
 type Handler = (arg: never) => unknown;
 
 class FakeRequest implements VerifyRequest {
+  errorText: string | null = null;
   constructor(
     private readonly address: string,
     private readonly verb: string,
     private readonly navigation: boolean,
+    private readonly owner: VerifyFrame | null,
     readonly bytes: number,
-    public errorText: string | null = null,
   ) {}
   url() {
     return this.address;
@@ -73,6 +100,11 @@ class FakeRequest implements VerifyRequest {
   }
   isNavigationRequest() {
     return this.navigation;
+  }
+  frame(): VerifyFrame {
+    // Playwright throws for a worker's request: it has no frame.
+    if (!this.owner) throw new Error("Request has no frame (worker)");
+    return this.owner;
   }
   failure() {
     return this.errorText ? { errorText: this.errorText } : null;
@@ -104,10 +136,18 @@ export function fakeBrowser(scene: Scene): {
   };
   let gate: ((route: unknown) => unknown) | undefined;
   let socketGate: ((socket: unknown) => unknown) | undefined;
-  const contextHandlers: Array<(page: { close(): Promise<void> }) => unknown> = [];
+  const contextHandlers: Array<(page: unknown) => unknown> = [];
   const screenshots = [...(scene.screenshots ?? [])];
 
-  /** Route one request through the page's gate; resolve whether it went out. */
+  function consoleMessage(text: string, type: string, url = "", line = 0): VerifyConsoleMessage {
+    return {
+      type: () => type,
+      text: () => text,
+      location: () => ({ url, lineNumber: line, columnNumber: 0 }),
+    };
+  }
+
+  /** Route one request through the context's gate; resolve whether it went out. */
   async function send(request: FakeRequest): Promise<boolean> {
     let decided: "continue" | "abort" | undefined;
     await gate?.({
@@ -121,35 +161,34 @@ export function fakeBrowser(scene: Scene): {
         trace.aborted.push(`${request.method()} ${request.url()}`);
       },
     });
-    if (decided !== "continue") {
-      // Playwright hands the same Request object to the route and to its events.
-      request.errorText = "net::ERR_BLOCKED_BY_CLIENT";
-      emit("requestfailed", request);
-      // Chromium also logs the cut resource, which is not the page's own error.
-      emit(
-        "console",
-        consoleMessage(
-          "Failed to load resource: net::ERR_BLOCKED_BY_CLIENT",
-          "error",
-          request.url(),
-        ),
-      );
-      return false;
-    }
-    return true;
+    if (decided === "continue") return true;
+    // Playwright hands the same Request object to the route and to its events, and
+    // Chromium logs the cut resource, which is not the page's own error.
+    request.errorText = "net::ERR_FAILED";
+    emit("requestfailed", request);
+    emit(
+      "console",
+      consoleMessage("Failed to load resource: net::ERR_FAILED", "error", request.url()),
+    );
+    return false;
   }
 
-  function consoleMessage(text: string, type: string, url = "", line = 0): VerifyConsoleMessage {
-    return {
-      type: () => type,
-      text: () => text,
-      location: () => ({ url, lineNumber: line, columnNumber: 0 }),
-    };
+  function response(request: FakeRequest, status: number): VerifyResponse {
+    return { status: () => status, url: () => request.url(), request: () => request };
   }
+
+  let page: VerifyPage;
+  const mainFrame: VerifyFrame = { page: () => page };
 
   async function play(step: SceneStep) {
     if ("request" in step) {
-      const request = new FakeRequest(step.request, step.method ?? "GET", false, step.bytes ?? 100);
+      const request = new FakeRequest(
+        step.request,
+        step.method ?? "GET",
+        false,
+        mainFrame,
+        step.bytes ?? 100,
+      );
       if (!(await send(request))) return;
       if (step.netError) {
         request.errorText = step.netError;
@@ -163,7 +202,7 @@ export function fakeBrowser(scene: Scene): {
         emit(
           "console",
           consoleMessage(
-            `Failed to load resource: the server responded with a status of ${status}`,
+            `Failed to load resource: the server responded with a status of ${status} ()`,
             "error",
             step.request,
           ),
@@ -182,6 +221,10 @@ export function fakeBrowser(scene: Scene): {
           trace.websocketsClosed.push(step.websocket);
         },
       });
+      emit(
+        "console",
+        consoleMessage(`WebSocket connection to '${step.websocket}' failed: `, "error"),
+      );
     } else if ("dialog" in step) {
       emit("dialog", {
         dismiss: async () => {
@@ -189,39 +232,36 @@ export function fakeBrowser(scene: Scene): {
         },
       });
     } else if ("popup" in step) {
-      for (const handler of contextHandlers)
-        handler({
-          close: async () => {
-            trace.popupsClosed++;
-          },
-        });
+      const popup = {
+        close: async () => {
+          trace.popupsClosed++;
+        },
+      };
+      for (const handler of contextHandlers) handler(popup);
+      // Like Playwright, the popup's first navigation has no frame yet.
+      await send(new FakeRequest(step.popup, "GET", true, null, 0));
+      // Then a resource of the popup, in a frame of the popup's page.
+      await send(new FakeRequest(`${step.popup}/app.js`, "GET", false, { page: () => popup }, 0));
+    } else if ("worker" in step) {
+      await send(new FakeRequest(step.worker, step.method ?? "GET", false, null, 0));
     } else if ("navigate" in step) {
-      await send(new FakeRequest(step.navigate, "GET", true, 0));
+      await send(new FakeRequest(step.navigate, "GET", true, mainFrame, 0));
     }
   }
 
-  function response(request: FakeRequest, status: number): VerifyResponse {
-    return { status: () => status, url: () => request.url(), request: () => request };
-  }
-
-  const page: VerifyPage = {
+  page = {
     on(event: string, handler: Handler) {
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
-    async route(_pattern, handler) {
-      gate = handler as (route: unknown) => unknown;
-    },
-    async routeWebSocket(_pattern, handler) {
-      socketGate = handler as (socket: unknown) => unknown;
-    },
+    mainFrame: () => mainFrame,
     async goto(url) {
       if (scene.hangOnLoad) {
         for (const step of scene.steps ?? []) await play(step);
         return new Promise<never>(() => {});
       }
-      const document = new FakeRequest(url, "GET", true, 1000);
-      if (!(await send(document))) throw new Error("net::ERR_BLOCKED_BY_CLIENT");
-      if (scene.documentStatus === null) throw new Error("net::ERR_CONNECTION_REFUSED");
+      const document = new FakeRequest(url, "GET", true, mainFrame, 1000);
+      if (!(await send(document))) throw new Error(`net::ERR_FAILED at ${url}`);
+      if (scene.documentStatus === null) throw new Error(`net::ERR_CONNECTION_REFUSED at ${url}`);
       const status = scene.documentStatus ?? 200;
       const answer = response(document, status);
       emit("response", answer);
@@ -246,7 +286,13 @@ export function fakeBrowser(scene: Scene): {
       return page;
     },
     on(_event, handler) {
-      contextHandlers.push(handler);
+      contextHandlers.push(handler as (page: unknown) => unknown);
+    },
+    async route(_pattern, handler) {
+      gate = handler as (route: unknown) => unknown;
+    },
+    async routeWebSocket(_pattern, handler) {
+      socketGate = handler as (socket: unknown) => unknown;
     },
     async close() {},
   };

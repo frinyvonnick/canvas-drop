@@ -1,8 +1,8 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { loadConfig } from "@canvas-drop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchChromiumWithChromeFallback } from "../screenshots/playwright-browser.js";
-import { PAGE_POLICY_CDN_SOURCES, parseVerifyConfig } from "./config.js";
 import { type AllowedHosts, allowedHostsFor, verifyLaunchArgs } from "./network-gate.js";
 import { runVerify, type VerifyBrowser } from "./run.js";
 
@@ -23,6 +23,11 @@ console.warn("a warning is not an error");
 fetch("/data.json");
 fetch("/v1/kv/state", { method: "POST", body: "{}" });
 fetch("/v1/kv/state");
+fetch("http://10.255.255.1/ip-in-clear");
+new Worker(URL.createObjectURL(new Blob(
+  ['fetch("' + location.origin + '/v1/kv/state", { method: "POST", body: "{}" });'],
+  { type: "text/javascript" })));
+window.open("/popup");
 try { new WebSocket("ws://" + location.host + "/socket"); } catch {}
 setTimeout(() => { throw new Error("late uncaught exception"); }, 50);
 </script></body></html>`;
@@ -43,7 +48,12 @@ describe.skipIf(!RUN)("runVerify — real Chromium (opt-in)", () => {
       }
       if (req.url === "/healthy") {
         res.writeHead(200, { "content-type": "text/html" });
-        res.end("<!doctype html><title>Healthy</title><h1>Fine</h1>");
+        res.end('<!doctype html><title>Healthy</title><h1>Fine</h1><iframe src="/frame"></iframe>');
+        return;
+      }
+      if (req.url === "/frame") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end("<p>inner frame</p>");
         return;
       }
       if (req.url === "/v1/kv/state") {
@@ -56,7 +66,7 @@ describe.skipIf(!RUN)("runVerify — real Chromium (opt-in)", () => {
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
-    allowed = allowedHostsFor(`http://localhost:${port}`, PAGE_POLICY_CDN_SOURCES);
+    allowed = allowedHostsFor(`http://localhost:${port}`, []);
     pageUrl = `http://demo.localhost:${port}/`;
   });
 
@@ -71,12 +81,12 @@ describe.skipIf(!RUN)("runVerify — real Chromium (opt-in)", () => {
     })) as unknown as VerifyBrowser;
   };
 
-  it("sees the console error, the exception, the 404, the cut host and write, and takes a JPEG", async () => {
+  it("sees the errors, cuts other hosts, an IP, writes (worker too), the socket and the popup, and takes a JPEG", async () => {
     const { report, image } = await runVerify({
       url: pageUrl,
       launch,
       allowed,
-      limits: parseVerifyConfig({}).limits,
+      limits: loadConfig({}).verify.limits,
     });
     expect(report.status).toBe("errors");
     expect(report.httpStatus).toBe(200);
@@ -94,13 +104,16 @@ describe.skipIf(!RUN)("runVerify — real Chromium (opt-in)", () => {
     expect(report.blocked).toEqual(
       expect.arrayContaining([
         { host: "evil.example", reason: "other_host", count: 1 },
-        { host: "demo.localhost", reason: "write", count: 1 },
+        { host: "10.255.255.1", reason: "other_host", count: 1 },
+        // The page's POST and the worker's POST.
+        { host: "demo.localhost", reason: "write", count: 2 },
         { host: "demo.localhost", reason: "websocket", count: 1 },
       ]),
     );
     expect(served).toContain("GET /v1/kv/state");
     expect(served).not.toContain("POST /v1/kv/state");
     expect(served).not.toContain("GET /socket");
+    expect(served).not.toContain("GET /popup");
     expect(image?.[0]).toBe(0xff);
     expect(image?.[1]).toBe(0xd8);
     expect(report.screenshot).toMatchObject({ width: 1280, height: 800 });
@@ -111,8 +124,10 @@ describe.skipIf(!RUN)("runVerify — real Chromium (opt-in)", () => {
       url: `${pageUrl}healthy`,
       launch,
       allowed,
-      limits: parseVerifyConfig({}).limits,
+      limits: loadConfig({}).verify.limits,
     });
     expect(report).toMatchObject({ status: "ok", title: "Healthy", blocked: [] });
+    // A frame of the page is not a popup.
+    expect(served).toContain("GET /frame");
   }, 30_000);
 });

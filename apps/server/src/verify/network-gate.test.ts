@@ -1,39 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { PAGE_POLICY_CDN_SOURCES } from "./config.js";
+import { EGRESS_BLACKHOLE_HOST } from "../screenshots/capture-network.js";
 import { allowedHostsFor, classifyRequest, verifyLaunchArgs } from "./network-gate.js";
 
-const prod = allowedHostsFor("https://yvonnickfrin.page", PAGE_POLICY_CDN_SOURCES);
-const local = allowedHostsFor("http://localhost:4180", PAGE_POLICY_CDN_SOURCES);
+const CDN = ["cdn.jsdelivr.net", "unpkg.com", "fonts.gstatic.com"];
+const prod = allowedHostsFor("https://yvonnickfrin.page", CDN);
+const local = allowedHostsFor("http://localhost:4180", CDN);
 
 describe("classifyRequest (fork snotra, VC1)", () => {
   it("lets a GET or HEAD through to a page host, subdomains included", () => {
-    expect(
-      classifyRequest(prod, { url: "https://demo.yvonnickfrin.page/app.js", method: "GET" }),
-    ).toEqual({ allow: true });
-    expect(
-      classifyRequest(prod, { url: "https://yvonnickfrin.page/sdk/x.js", method: "HEAD" }),
-    ).toEqual({ allow: true });
-    expect(classifyRequest(local, { url: "http://demo.localhost:4180/", method: "GET" })).toEqual({
-      allow: true,
-    });
+    for (const [allowed, url, method] of [
+      [prod, "https://demo.yvonnickfrin.page/app.js", "GET"],
+      [prod, "https://yvonnickfrin.page/sdk/x.js", "HEAD"],
+      [local, "http://localhost:4180/c/demo/", "GET"],
+      [local, "http://demo.localhost:4180/", "GET"],
+    ] as const) {
+      expect(classifyRequest(allowed, { url, method })).toEqual({ allow: true });
+    }
   });
 
-  it("lets a GET through to the page API /v1/", () => {
+  it("lets a GET through to the page API /v1/, and cuts a POST there as a write", () => {
     expect(
       classifyRequest(prod, { url: "https://demo.yvonnickfrin.page/v1/kv/a", method: "GET" }),
     ).toEqual({ allow: true });
-  });
-
-  it("cuts a POST to /v1/ as a write", () => {
     expect(
       classifyRequest(prod, { url: "https://demo.yvonnickfrin.page/v1/ai/chat", method: "POST" }),
     ).toEqual({ allow: false, reason: "write", host: "demo.yvonnickfrin.page" });
   });
 
-  it("cuts any other write on a page host too, not only /v1/", () => {
+  it("cuts a write on any host", () => {
     expect(
-      classifyRequest(prod, { url: "https://demo.yvonnickfrin.page/form", method: "PUT" }),
+      classifyRequest(prod, { url: "https://demo.yvonnickfrin.page/f", method: "PUT" }),
     ).toEqual({ allow: false, reason: "write", host: "demo.yvonnickfrin.page" });
+    expect(classifyRequest(prod, { url: "https://unpkg.com/x", method: "POST" })).toEqual({
+      allow: false,
+      reason: "write",
+      host: "unpkg.com",
+    });
   });
 
   it("cuts another host and names it", () => {
@@ -41,6 +43,14 @@ describe("classifyRequest (fork snotra, VC1)", () => {
       allow: false,
       reason: "other_host",
       host: "evil.example",
+    });
+  });
+
+  it("cuts an IP written in clear", () => {
+    expect(classifyRequest(prod, { url: "http://10.0.1.5/", method: "GET" })).toEqual({
+      allow: false,
+      reason: "other_host",
+      host: "10.0.1.5",
     });
   });
 
@@ -60,42 +70,39 @@ describe("classifyRequest (fork snotra, VC1)", () => {
     expect(
       classifyRequest(prod, { url: "http://demo.yvonnickfrin.page/", method: "GET" }),
     ).toMatchObject({ allow: false, reason: "other_host" });
-    expect(
-      classifyRequest(local, { url: "http://demo.localhost:9999/", method: "GET" }),
-    ).toMatchObject({ allow: false, reason: "other_host" });
-  });
-
-  it("reads a CDN of the page policy, in https and GET or HEAD only", () => {
-    expect(
-      classifyRequest(prod, { url: "https://cdn.jsdelivr.net/npm/chart.js@4", method: "GET" }),
-    ).toEqual({ allow: true });
-    expect(classifyRequest(prod, { url: "https://unpkg.com/react@18", method: "HEAD" })).toEqual({
-      allow: true,
-    });
-    expect(
-      classifyRequest(prod, { url: "https://fonts.gstatic.com/s/x.woff2", method: "GET" }),
-    ).toEqual({ allow: true });
-    expect(classifyRequest(prod, { url: "https://unpkg.com/x", method: "POST" })).toEqual({
-      allow: false,
-      reason: "write",
-      host: "unpkg.com",
-    });
-    expect(classifyRequest(prod, { url: "http://unpkg.com/x", method: "GET" })).toMatchObject({
+    expect(classifyRequest(local, { url: "http://localhost:9999/", method: "GET" })).toMatchObject({
       allow: false,
       reason: "other_host",
     });
   });
 
-  it("keeps the path narrowing of the policy: jsDelivr outside /npm/ is cut", () => {
-    expect(
-      classifyRequest(prod, { url: "https://cdn.jsdelivr.net/gh/a/b/x.js", method: "GET" }),
-    ).toEqual({ allow: false, reason: "other_host", host: "cdn.jsdelivr.net" });
+  it("reads a CDN of the list in GET and HEAD, on any path: the page policy holds the path", () => {
+    for (const method of ["GET", "HEAD"]) {
+      expect(
+        classifyRequest(prod, { url: "https://cdn.jsdelivr.net/gh/a/b/x.js", method }),
+      ).toEqual({ allow: true });
+    }
+    expect(classifyRequest(local, { url: "https://unpkg.com/react@18", method: "GET" })).toEqual({
+      allow: true,
+    });
   });
 
-  it("lets the CDN list through in local too: it does not follow the base host", () => {
+  it("does not read a CDN in clear http, nor one off the list", () => {
+    expect(classifyRequest(prod, { url: "http://unpkg.com/x", method: "GET" })).toMatchObject({
+      allow: false,
+      reason: "other_host",
+    });
     expect(
-      classifyRequest(local, { url: "https://cdnjs.cloudflare.com/x.js", method: "GET" }),
-    ).toEqual({ allow: true });
+      classifyRequest(prod, { url: "https://cdnjs.cloudflare.com/x", method: "GET" }),
+    ).toMatchObject({ allow: false, reason: "other_host" });
+  });
+
+  it("reads no CDN when the list is empty", () => {
+    const bare = allowedHostsFor("https://yvonnickfrin.page", []);
+    expect(classifyRequest(bare, { url: "https://unpkg.com/x", method: "GET" })).toMatchObject({
+      allow: false,
+      reason: "other_host",
+    });
   });
 
   it("cuts an address it cannot read", () => {
@@ -107,12 +114,19 @@ describe("classifyRequest (fork snotra, VC1)", () => {
   });
 });
 
-describe("verifyLaunchArgs", () => {
-  it("resolves only the allowed hosts, and keeps WebRTC from going out", () => {
-    const args = verifyLaunchArgs(prod);
-    expect(args).toContain(
-      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE yvonnickfrin.page, EXCLUDE *.yvonnickfrin.page, EXCLUDE cdnjs.cloudflare.com, EXCLUDE cdn.jsdelivr.net, EXCLUDE unpkg.com, EXCLUDE cdn.tailwindcss.com, EXCLUDE code.jquery.com, EXCLUDE cdn.plot.ly, EXCLUDE fonts.googleapis.com, EXCLUDE fonts.gstatic.com",
+describe("verifyLaunchArgs (the capture workshop's fence)", () => {
+  it("prod: everything goes to a dead proxy except the page hosts and the CDN list", () => {
+    expect(verifyLaunchArgs(prod)).toEqual([
+      `--host-resolver-rules=MAP ${EGRESS_BLACKHOLE_HOST} ~NOTFOUND`,
+      `--proxy-server=http://${EGRESS_BLACKHOLE_HOST}:9`,
+      "--proxy-bypass-list=<-loopback>;yvonnickfrin.page;*.yvonnickfrin.page;cdn.jsdelivr.net;unpkg.com;fonts.gstatic.com",
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    ]);
+  });
+
+  it("local: the trial's host and port only, the rest of the loopback fenced", () => {
+    expect(verifyLaunchArgs(allowedHostsFor("http://localhost:4180", []))).toContain(
+      "--proxy-bypass-list=<-loopback>;localhost:4180;*.localhost:4180",
     );
-    expect(args).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
   });
 });
