@@ -55,7 +55,9 @@ import type { DeployEngine } from "./deploy/engine.js";
 import { docsRoutes } from "./docs/routes.js";
 import type { Mailer } from "./email/mailer.js";
 import { noopMailer } from "./email/noop.js";
+import { embedEntryRoute } from "./embed/entry-route.js";
 import { pagePolicy } from "./embed/page-policy.js";
+import { frameSessionResolver } from "./embed/session-resolver.js";
 import { checkHealth } from "./health.js";
 import { brandAssetRoutes } from "./http/brand-assets.js";
 import { canvasApiPreflight } from "./http/canvas-api-isolation.js";
@@ -556,6 +558,11 @@ export function buildApp(deps: BuildAppDeps): Hono<AppEnv> {
   // unforgeable, so it's safe; in proxy mode it's how the loopback worker gets past the
   // IAP gateway). Mounted before the public-link carve-out + gateway; decideCanvasAccess gates.
   app.use("*", captureResolver({ config: deps.config, secret: deps.config.sessionSecret }));
+
+  // Fork (snotra): signed embed link → partitioned frame session (embed/*.ts).
+  const embedDeps = { ...deps, allowedEmails, orgMembership };
+  app.use("*", embedEntryRoute(embedDeps));
+  app.use("*", frameSessionResolver(embedDeps));
 
   app.use(
     "*",
