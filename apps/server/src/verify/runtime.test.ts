@@ -1,4 +1,4 @@
-import { loadConfig } from "@canvas-drop/shared";
+import { ConfigError, loadConfig } from "@canvas-drop/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseVerifyConfig, VerifyConfigError } from "./config.js";
 import { verifyLaunchArgs } from "./network-gate.js";
@@ -72,30 +72,50 @@ describe("createVerifyRuntime (fork snotra, VC1)", () => {
 
 describe("startVerify", () => {
   it("installs nothing when off, and never looks for Chromium", async () => {
-    const chromium = chromiumAt("/nowhere/chrome");
-    const runtime = await startVerify(config, {}, chromium, () => {
-      throw new Error("must not look");
-    });
+    const runtime = await startVerify(
+      config,
+      {},
+      () => Promise.reject(new Error("must not load Playwright")),
+      () => {
+        throw new Error("must not look");
+      },
+    );
     expect(runtime).toBeUndefined();
     expect(installedVerifyRuntime()).toBeUndefined();
   });
 
   it("refuses to start when on without Chromium: an error is not hidden as a missing tool", async () => {
+    expect(new VerifyConfigError("x")).toBeInstanceOf(ConfigError);
     await expect(
-      startVerify(config, { CANVAS_DROP_VERIFY: "on" }, chromiumAt("/nowhere/chrome"), () => false),
+      startVerify(
+        config,
+        { CANVAS_DROP_VERIFY: "on" },
+        async () => chromiumAt("/nowhere/chrome"),
+        () => false,
+      ),
     ).rejects.toBeInstanceOf(VerifyConfigError);
     expect(installedVerifyRuntime()).toBeUndefined();
   });
 
   it("refuses a bad setting", async () => {
     await expect(
-      startVerify(config, { CANVAS_DROP_VERIFY: "maybe" }, chromiumAt("/x"), () => true),
+      startVerify(
+        config,
+        { CANVAS_DROP_VERIFY: "maybe" },
+        async () => chromiumAt("/x"),
+        () => true,
+      ),
     ).rejects.toBeInstanceOf(VerifyConfigError);
   });
 
   it("installs a runtime when on with Chromium, launching with the sandbox setting", async () => {
     const chromium = chromiumAt("/ms-playwright/chrome");
-    const runtime = await startVerify(config, { CANVAS_DROP_VERIFY: "on" }, chromium, () => true);
+    const runtime = await startVerify(
+      config,
+      { CANVAS_DROP_VERIFY: "on" },
+      async () => chromium,
+      () => true,
+    );
     expect(installedVerifyRuntime()).toBe(runtime);
     await runtime?.run("https://demo.canvases.example.com/");
     expect(chromium.launches).toEqual([

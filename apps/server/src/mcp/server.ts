@@ -109,6 +109,7 @@ import {
   type ToolResult,
 } from "./tool-kit.js";
 import { type CanvasToolName, minRoleOf, TOOL_MIN_ROLE } from "./tool-roles.js";
+import { registerVerifyTool } from "./verify-tool.js";
 
 /** Preview hint (plan 004) — agent-native parity with the dashboard. Optional via
  *  PreviewHintDeps; omitted → `hasPreview` false / no `previewUrl`, like pipeline-off. */
@@ -497,6 +498,7 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
   registerSkills(server);
   registerReview(server, deps, caller, requireRole, requireMutable);
   server.registerTool(...tool("list_pins"), async () => ok(await listPins(deps, pinScope)));
+  registerVerifyTool(server, deps, caller); // fork (snotra) VC1: only when CANVAS_DROP_VERIFY=on
   server.registerTool(...tool("update_pin"), async (input) => {
     const result = await changePin(deps, pinScope, input);
     if (result === "changed")

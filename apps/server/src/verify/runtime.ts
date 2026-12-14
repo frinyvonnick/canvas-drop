@@ -75,16 +75,20 @@ export interface ChromiumLauncher {
   launch(options: { args: string[]; chromiumSandbox: boolean }): Promise<unknown>;
 }
 
-/** Read the settings, check Chromium when on, install the runtime. Throws {@link VerifyConfigError}. */
+/**
+ * Read the settings, check Chromium when on, install the runtime. Throws
+ * {@link VerifyConfigError}. Playwright is loaded only when the tool is on.
+ */
 export async function startVerify(
   config: Pick<Config, "baseUrl" | "screenshots">,
   env: Record<string, string | undefined>,
-  chromium: ChromiumLauncher,
+  loadChromium: () => Promise<ChromiumLauncher>,
   exists: (path: string) => boolean = existsSync,
 ): Promise<VerifyRuntime | undefined> {
   installVerifyRuntime(undefined);
   const verify = parseVerifyConfig(env);
   if (!verify.enabled) return undefined;
+  const chromium = await loadChromium();
   const executable = chromium.executablePath();
   if (!executable || !exists(executable)) {
     throw new VerifyConfigError(

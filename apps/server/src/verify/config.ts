@@ -1,3 +1,4 @@
+import { ConfigError } from "@canvas-drop/shared";
 import { z } from "zod";
 
 /**
@@ -82,9 +83,12 @@ export interface VerifyConfig {
   limits: VerifyLimits;
 }
 
-/** A bad verify setting. Startup stops on it, like a bad upstream setting. */
-export class VerifyConfigError extends Error {
-  override name = "VerifyConfigError";
+/** A bad verify setting. A {@link ConfigError}, so startup stops on it like on any bad setting. */
+export class VerifyConfigError extends ConfigError {
+  constructor(problem: string) {
+    super([problem]);
+    this.name = "VerifyConfigError";
+  }
 }
 
 const positiveInt = (fallback: number) =>
