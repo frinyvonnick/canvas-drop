@@ -1,15 +1,27 @@
 # Branche `snotra` du fork canvas-drop
 
 Cette branche porte le patch de Snotra au-dessus de canvas-drop. Elle part de `87f8ec6c`, le
-commit amont construit en production le 14/12. Elle sert deux tranches de la spec
+commit amont construit en production le 14/12. Elle sert trois tranches de la spec
 `docs/reference/spec-canvas-panneau-librechat.md` du dépôt Snotra :
 
 - **T1** : canvas-drop pose lui-même toute la politique des pages ;
-- **T2** : un lien d'intégration signé ouvre une page dans un cadre de LibreChat.
+- **T2** : un lien d'intégration signé ouvre une page dans un cadre de LibreChat ;
+- **VC1** : l'outil `verify_canvas` ouvre une page publique dans Chromium et rend ce qu'un
+  visiteur y rencontre. Spec de référence : dépôt Snotra, branche `dev`, commit `8e68a388`,
+  section « L'outil `verify_canvas` ».
 
-Le code neuf vit dans `apps/server/src/embed/`, `apps/server/src/mcp/embed-tool.ts` et
-`packages/shared/src/config/embed-env.ts`. Les fichiers de l'amont ne reçoivent que des
-lignes d'inscription, marquées `fork (snotra)`.
+VC1 a été écrit sur la branche `verify-canvas`, partie elle aussi de `87f8ec6c`, puis fusionné
+ici. VC2 (pages privées par le lien d'entrée) n'est pas fait.
+
+Le code neuf vit dans :
+
+- T1 et T2 : `apps/server/src/embed/`, `apps/server/src/mcp/embed-tool.ts`,
+  `packages/shared/src/config/embed-env.ts` ;
+- VC1 : `apps/server/src/verify/`, `apps/server/src/mcp/verify-tool.ts`,
+  `apps/server/src/mcp/verify-descriptor.ts`, `packages/shared/src/config/verify-env.ts`.
+
+Les fichiers de l'amont ne reçoivent que des lignes d'inscription, marquées `fork (snotra)`
+(T1, T2) ou `fork (snotra) VC1`.
 
 ## Le contrat de `create_embed_link`
 
@@ -90,6 +102,64 @@ Une réponse servie avec une session de cadre valide reçoit la politique des pa
 directive `frame-ancestors` change : `'self' <hôte de base>` suivi des origines de
 `CANVAS_DROP_EMBED_FRAME_ANCESTORS`.
 
+## Le contrat de `verify_canvas` (VC1)
+
+### Appel et droits
+
+- Outil MCP `verify_canvas`, inscrit seulement avec `CANVAS_DROP_VERIFY=on`. Éteint, il n'est
+  pas listé, et `whoami` annonce le nombre d'outils réellement inscrits.
+- Entrée `{ "id": "<identifiant de la page>" }` : un identifiant, jamais une adresse (le schéma
+  refuse `:`, `/` et `.`). L'outil n'ouvre que l'adresse de la page (`canvasUrl`).
+- Annotations : `readOnlyHint: true`, `destructiveHint: false`, `openWorldHint: false`.
+- Droits : la garde de rôle commune, minimum `editor` comme `inspect_version`. Page inconnue
+  et page que la personne ne peut pas éditer se lisent pareil : `canvas not found`.
+- Chaque passage s'écrit au journal d'audit, action `canvas_verify`.
+
+### Sortie
+
+Le rapport en JSON dans `content[0].text` et dans `structuredContent` (schéma dans
+`apps/server/src/verify/output.ts`, plus `canvasId` et `version`), suivi d'un bloc image JPEG
+du premier écran (1280x800) quand la capture tient sous la limite. `status` vaut `ok`,
+`errors`, `load_failed` ou `timed_out`. `blocked` liste ce que le vérificateur a coupé
+lui-même (autre hôte, écriture, WebSocket, navigation hors de la page, budget).
+
+Tout texte lu dans la page (console, titre, adresses) est une donnée non fiable : chaque
+adresse perd sa requête et son fragment, et l'adresse d'entrée de T2 comme les jetons
+`cdl1` / `cds1` sont remplacés par `[retiré]`.
+
+### Refus
+
+`isError: true`, avec ce texte en tête de `content[0].text` :
+
+| Texte | Cas |
+|---|---|
+| `canvas not found` | page inconnue ou que la personne ne peut pas éditer |
+| `ARCHIVED:` | page archivée, pour qui l'édite |
+| `NOT_PUBLISHED:` | page sans version en ligne |
+| `PRIVATE_NEEDS_EMBED:` | page qu'un visiteur anonyme ne peut pas ouvrir (restreinte, organisation, mot de passe, partage expiré, lien public hors service), même quand l'intégration de T2 est configurée |
+| `VERIFY_BUSY:` | une autre vérification tourne déjà |
+| `VERIFY_UNAVAILABLE:` | Chromium n'a pas démarré |
+
+### Le navigateur
+
+- Aucun cookie, aucune identité : la page est vue comme par un visiteur anonyme.
+- La politique des pages de T1 s'applique (`bypassCSP: false`) : le vérificateur voit les
+  refus de la politique dans `consoleErrors`, comme la console d'un visiteur. Il ne glisse
+  aucun script dans la page ; titre, capture, console et requêtes passent hors de la
+  politique (test en vrai Chromium `apps/server/src/verify/page-policy.integration.test.ts`).
+- Seuls l'hôte de la page et les CDN de `CANVAS_DROP_VERIFY_CDN_HOSTS` sont joignables, en
+  lecture (`GET`, `HEAD`). Une écriture vers la page reçoit une réponse vide `204` simulée,
+  avec les en-têtes CORS de l'origine qui écrit, et reste notée dans `blocked`, raison
+  `write` : la page continue comme chez un visiteur, et rien n'est écrit. Une requête vers un
+  autre hôte est abandonnée.
+- Les `SharedWorker` sont coupés au lancement (`--disable-blink-features=SharedWorker`) : leurs
+  requêtes ne passent pas par `context.route`, et un `POST` en partait vers la page, mesuré en
+  vrai Chromium (Playwright 1.66).
+- Chromium ne résout aucun nom hors de la liste (`--host-resolver-rules=MAP * ~NOTFOUND`, sauf
+  les hôtes permis).
+- La place de vérification reste prise jusqu'à la fermeture réelle de Chromium, même quand la
+  réponse n'attend plus ; le lancement est borné par `VERIFY_TIMEOUT_MS`.
+
 ## Les variables
 
 | Variable | Effet |
@@ -99,6 +169,9 @@ directive `frame-ancestors` change : `'self' <hôte de base>` suivi des origines
 | `CANVAS_DROP_EMBED_FRAME_ANCESTORS` | origines exactes, séparées par des espaces, en `https://`, sans chemin ni joker, l'hôte en nom DNS (lettres, chiffres, tirets, points ; un `;` injecterait une directive). Vide : intégration coupée |
 | `CANVAS_DROP_EMBED_LINK_TTL_SECONDS` | durée du lien, 120 par défaut |
 | `CANVAS_DROP_EMBED_SESSION_TTL_SECONDS` | durée de la session de cadre, 1800 par défaut |
+| `CANVAS_DROP_VERIFY` | `on` inscrit `verify_canvas` et installe Chromium au démarrage (absent : démarrage refusé). `off` par défaut. Tout autre mot fait refuser le démarrage. En production, `on` exige `CANVAS_DROP_SCREENSHOTS_SANDBOX=on` |
+| `CANVAS_DROP_VERIFY_CDN_HOSTS` | noms d'hôtes nus, séparés par des espaces, que la page peut lire. Sans schéma, chemin, port ni joker. Un hôte absent des sources `https://` de `CANVAS_DROP_PAGE_CSP` fait refuser le démarrage |
+| `CANVAS_DROP_VERIFY_TIMEOUT_MS`, `_SETTLE_MS`, `_MAX_REQUESTS`, `_MAX_BYTES`, `_MAX_CONSOLE_ERRORS`, `_MAX_FAILED_REQUESTS`, `_MAX_TEXT_CHARS`, `_MAX_SCREENSHOT_BYTES`, `_CONCURRENCY` | remplacent chacune une limite nommée de `verify-env.ts` (20 000 ms, 1 500 ms, 200 requêtes, 20 Mio, 50, 50, 500 caractères, 1 Mio, 1). Entier d'au moins 1 |
 
 Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_NONCE_CAP`
 (10 000). Plein de nonces encore valides, il refuse les liens neufs plutôt que d'en oublier un.
@@ -123,20 +196,45 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
   sur tout l'hôte de la page ; seule la garde de l'amont (`canvas-host-guard.ts`) y ferme
   l'API de gestion, `/mcp` et `/v1/canvases`, comme pour la session normale. Un test le fixe.
 
+- **VC1 ne vérifie que les pages publiques.** Une page privée rend `PRIVATE_NEEDS_EMBED`
+  jusqu'à VC2, qui la remplacera par le passage par le lien d'entrée
+  (`loadError: EMBED_ENTRY_FAILED` en cas d'échec).
+- **Révision du catalogue.** `CATALOG_REVISION` compte le descripteur de `verify_canvas` même
+  avec `CANVAS_DROP_VERIFY=off` : elle est stable, mais diffère de celle de l'amont.
+- **Règles de spéculation.** `<script type="speculationrules">` fait des `GET` vers les hôtes
+  permis sans passer par `context.route` : hors budget, mais en lecture seule ; les scripts de
+  la page préchargée n'ont pas tourné à l'essai.
+- **Fuite par `dns-prefetch`.** Sans la règle de résolution de Chromium, elle n'est pas
+  mesurée.
+- **Essai local en mode `path`.** canvas-drop refuse le mode `subdomain` sur une base
+  `localhost`, et une base nip.io échoue sur l'OAuth (« Issuer URL must be HTTPS »). Les tests en
+  vrai Chromium tournent donc en mode `path` ou contre un petit serveur sur `demo.localhost`.
+
 ## Les tests
 
 ```bash
 pnpm install
-pnpm exec vitest run apps/server/src/embed apps/server/src/mcp/embed-tool.test.ts packages/shared/src/config/embed-env.test.ts
+pnpm exec vitest run apps/server/src/embed apps/server/src/verify apps/server/src/mcp packages/shared
+# Vrai Chromium, à la demande :
+CANVAS_DROP_TEST_SCREENSHOTS=1 pnpm exec vitest run apps/server/src/verify/run.integration.test.ts apps/server/src/verify/page-policy.integration.test.ts
 ```
 
-La suite complète de l'amont se lance comme d'habitude (`pnpm test:sqlite`, `pnpm test:pg`).
+`apps/server/src/mcp/server.test.ts` installe un runtime de vérification factice pour tout le
+fichier : l'inventaire y est celui de `CANVAS_DROP_VERIFY=on`. La suite complète de l'amont se
+lance comme d'habitude (`pnpm test:sqlite`, `pnpm test:pg`).
 
-## Monter de version
+## Les points de branchement dans les fichiers de l'amont
 
-Rebaser `snotra` sur le nouveau commit amont. Les fichiers de l'amont touchés, une à quelques
-lignes chacun :
+Pour monter de version, rebaser `snotra` sur le nouveau commit amont. Chaque ligne ajoutée
+porte le commentaire `fork (snotra)` ou `fork (snotra) VC1`.
 
-- `packages/shared/src/config/env.ts`
-- `apps/server/src/app.ts`, `apps/server/src/index.ts`
-- `apps/server/src/mcp/server.ts`, `tool-roles.ts`, `tool-descriptors.ts`
+| Fichier | T1 et T2 | VC1 |
+|---|---|---|
+| `packages/shared/src/config/env.ts` | import de `embed-env.js` ; variables `CANVAS_DROP_PAGE_CSP` et `CANVAS_DROP_EMBED_*` dans le schéma ; contrôles dans le `superRefine` ; `pageCsp` et `embed` dans l'objet rendu | import de `verify-env.js` ; `...VERIFY_ENV_SHAPE` après `CANVAS_DROP_SCREENSHOTS_MAX_ATTEMPTS` ; `checkVerifyEnv(r, ctx, r.CANVAS_DROP_PAGE_CSP)` en tête du `superRefine` ; `verify: verifyConfigOf(r)` après `mcp` |
+| `packages/shared/src/index.ts` | — | `export * from "./config/verify-env.js";` |
+| `apps/server/src/app.ts` | `pagePolicy` en tête de chaîne ; route d'entrée et résolveur de session de cadre | — |
+| `apps/server/src/index.ts` | `assertPagePolicyConfigured(config)` après `loadConfig()` | `await startVerify(config, …chromium)` après `createLogger(config)` |
+| `apps/server/src/mcp/tool-roles.ts` | `create_embed_link: "any"` | `verify_canvas: "editor"`, après `inspect_version` |
+| `apps/server/src/mcp/tool-descriptors.ts` | entrée `create_embed_link` | import de `verifyCanvasDescriptor` ; entrée `verify_canvas` en fin de table |
+| `apps/server/src/mcp/server.ts` | `registerEmbedTool(server, deps, caller)` | `registerVerifyTool(server, deps, caller, requireRole)` après `list_pins` ; dans `whoami`, `catalog.tools` moins `verifyToolsHidden()` |
+| `apps/server/src/mcp/server.test.ts` | — | runtime factice (`beforeAll` / `afterAll`) ; entrée `verify_canvas` dans la matrice des rôles |
