@@ -55,8 +55,8 @@ export function registerEmbedTool(server: McpServer, deps: EmbedToolDeps, caller
       canvas,
       principal,
     );
+    // Archived, disabled and deleted pages are denied here too, like a page request.
     if (!canvas || decision.action === "deny") return fail("canvas not found");
-    if (canvas.status !== "active") return fail("NOT_ACTIVE: this canvas is not active");
     if (!canvas.currentVersionId) return fail("NOT_PUBLISHED: this canvas has no live version");
 
     const now = Date.now();

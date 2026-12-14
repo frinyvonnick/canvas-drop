@@ -176,7 +176,7 @@ describe.each(DIALECTS)("create_embed_link (fork T2) [%s]", (dialect) => {
       arguments: { id: page.id },
     });
     expect(res.isError).toBe(true);
-    expect(text(res)).not.toContain("embed?t=");
+    expect(text(res)).toBe("canvas not found");
   });
 
   it("refuses while the integration is off", async () => {
