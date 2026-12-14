@@ -94,14 +94,34 @@ directive `frame-ancestors` change : `'self' <hôte de base>` suivi des origines
 
 | Variable | Effet |
 |---|---|
-| `CANVAS_DROP_PAGE_CSP` | politique de toutes les réponses d'un hôte de page, octet pour octet. Absente en production : le démarrage est refusé. Absente hors production : en-têtes de l'amont |
+| `CANVAS_DROP_PAGE_CSP` | politique de toutes les réponses d'un hôte de page, octet pour octet, sur une ligne (un caractère de contrôle fait refuser le démarrage). Absente en production : le démarrage est refusé. Absente hors production : en-têtes de l'amont |
 | `CANVAS_DROP_EMBED_SECRET` | clé HMAC-SHA256 des jetons. Au moins 32 caractères, différente de `CANVAS_DROP_SESSION_SECRET`. Absente : intégration coupée |
-| `CANVAS_DROP_EMBED_FRAME_ANCESTORS` | origines exactes, séparées par des espaces, en `https://`, sans chemin ni joker. Vide : intégration coupée |
+| `CANVAS_DROP_EMBED_FRAME_ANCESTORS` | origines exactes, séparées par des espaces, en `https://`, sans chemin ni joker, l'hôte en nom DNS (lettres, chiffres, tirets, points ; un `;` injecterait une directive). Vide : intégration coupée |
 | `CANVAS_DROP_EMBED_LINK_TTL_SECONDS` | durée du lien, 120 par défaut |
 | `CANVAS_DROP_EMBED_SESSION_TTL_SECONDS` | durée de la session de cadre, 1800 par défaut |
 
 Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_NONCE_CAP`
 (10 000). Plein de nonces encore valides, il refuse les liens neufs plutôt que d'en oublier un.
+
+## Les limites assumées
+
+- **Nonces brûlés en mémoire, par processus.** Après un redémarrage, un lien de moins de deux
+  minutes peut resservir une fois (risque accepté par la spec). Avec plusieurs instances
+  derrière un répartiteur, un lien pourrait servir une fois par instance : la branche suppose
+  une seule instance, comme le déploiement Coolify actuel.
+- **Plafond des nonces.** Une personne connectée qui ouvrirait 10 000 liens en deux minutes
+  bloquerait les liens neufs de tous jusqu'à leur expiration. Les appels à `/mcp` passent par
+  la limite de débit de l'amont.
+- **Un cookie de session normal, même invalide, désactive la session de cadre.** Une autre page
+  ouverte dans le même panneau peut poser un tel cookie sur `.<hôte de base>` et couper les
+  cadres de cette partition : un déni de service, sans gain de droits. Un débordement de la
+  jarre à cookies ferait de même ; on ne le corrige pas.
+- **L'adresse d'entrée marche aussi hors cadre.** Ouverte en premier plan, elle pose le cookie
+  dans la partition de l'hôte de la page. Quelqu'un qui pousserait une autre personne à ouvrir
+  son propre lien la ferait agir sous son nom, sur cette seule page, trente minutes.
+- **La garde des hôtes de page fait seule barrage.** Le résolveur de cadre agit
+  sur tout l'hôte de la page ; seule la garde de l'amont (`canvas-host-guard.ts`) y ferme
+  l'API de gestion, `/mcp` et `/v1/canvases`, comme pour la session normale. Un test le fixe.
 
 ## Les tests
 
