@@ -356,7 +356,7 @@ const rawSchema = z
   .superRefine((r, ctx) => {
     const devMode = r.CANVAS_DROP_AUTH_MODE === "dev";
     const isProd = r.NODE_ENV === "production";
-    checkVerifyEnv(r, ctx); // fork (snotra) VC1
+    checkVerifyEnv(r, ctx, r.CANVAS_DROP_PAGE_CSP); // fork (snotra) VC1: CDN hosts within the T1 page policy
 
     // dev auth auto-logs-in a fake admin with zero credentials — it must never
     // run in production, where it would authenticate every anonymous request as

@@ -179,3 +179,20 @@ describe("cdnHostsOutsidePolicy (after T1)", () => {
     expect(issues).toEqual(["not allowed by CANVAS_DROP_PAGE_CSP: evil.example"]);
   });
 });
+
+describe("CDN hosts against the page policy in loadConfig (T1 merged)", () => {
+  const csp = "default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/";
+
+  it("refuses startup when a CDN host is not in CANVAS_DROP_PAGE_CSP", () => {
+    expect(() =>
+      loadConfig({ CANVAS_DROP_PAGE_CSP: csp, CANVAS_DROP_VERIFY_CDN_HOSTS: "unpkg.com" }),
+    ).toThrow(/not allowed by CANVAS_DROP_PAGE_CSP: unpkg\.com/);
+  });
+
+  it("accepts CDN hosts the policy allows", () => {
+    expect(
+      loadConfig({ CANVAS_DROP_PAGE_CSP: csp, CANVAS_DROP_VERIFY_CDN_HOSTS: "cdn.jsdelivr.net" })
+        .verify.cdnHosts,
+    ).toEqual(["cdn.jsdelivr.net"]);
+  });
+});
