@@ -1,0 +1,105 @@
+import { existsSync } from "node:fs";
+import type { Config } from "@canvas-drop/shared";
+import {
+  PAGE_POLICY_CDN_SOURCES,
+  parseVerifyConfig,
+  type VerifyConfig,
+  VerifyConfigError,
+  type VerifyLimits,
+} from "./config.js";
+import { type AllowedHosts, allowedHostsFor, verifyLaunchArgs } from "./network-gate.js";
+import { runVerify, type VerifyBrowser, type VerifyRunResult } from "./run.js";
+
+/**
+ * Fork (snotra) VC1: the process-wide verifier, set once at startup.
+ *
+ * `startVerify` reads `CANVAS_DROP_VERIFY`. Off: nothing is installed, and
+ * `verify_canvas` is never registered, so the model does not see it. On: Chromium must
+ * be there, or startup stops; a broken setup is never hidden as a missing tool. The
+ * MCP server is rebuilt for each request, so the tool reads the installed runtime;
+ * this keeps the upstream wiring (`app.ts`, `mcp/routes.ts`) untouched.
+ */
+export interface VerifyRuntime {
+  limits: VerifyLimits;
+  allowed: AllowedHosts;
+  /** A verification slot, or null when VERIFY_CONCURRENCY are already running. */
+  acquire(): (() => void) | null;
+  run(url: string): Promise<VerifyRunResult>;
+}
+
+export function createVerifyRuntime(options: {
+  baseUrl: string;
+  verify: VerifyConfig;
+  launch: (args: string[]) => Promise<VerifyBrowser>;
+}): VerifyRuntime {
+  const { limits } = options.verify;
+  const allowed = allowedHostsFor(options.baseUrl, PAGE_POLICY_CDN_SOURCES);
+  let running = 0;
+  return {
+    limits,
+    allowed,
+    acquire() {
+      if (running >= limits.concurrency) return null;
+      running++;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        running--;
+      };
+    },
+    run(url) {
+      return runVerify({
+        url,
+        allowed,
+        limits,
+        launch: () => options.launch(verifyLaunchArgs(allowed)),
+      });
+    },
+  };
+}
+
+let installed: VerifyRuntime | undefined;
+
+export function installVerifyRuntime(runtime: VerifyRuntime | undefined): void {
+  installed = runtime;
+}
+
+export function installedVerifyRuntime(): VerifyRuntime | undefined {
+  return installed;
+}
+
+/** The part of Playwright's `chromium` the verifier needs. */
+export interface ChromiumLauncher {
+  executablePath(): string;
+  launch(options: { args: string[]; chromiumSandbox: boolean }): Promise<unknown>;
+}
+
+/** Read the settings, check Chromium when on, install the runtime. Throws {@link VerifyConfigError}. */
+export async function startVerify(
+  config: Pick<Config, "baseUrl" | "screenshots">,
+  env: Record<string, string | undefined>,
+  chromium: ChromiumLauncher,
+  exists: (path: string) => boolean = existsSync,
+): Promise<VerifyRuntime | undefined> {
+  installVerifyRuntime(undefined);
+  const verify = parseVerifyConfig(env);
+  if (!verify.enabled) return undefined;
+  const executable = chromium.executablePath();
+  if (!executable || !exists(executable)) {
+    throw new VerifyConfigError(
+      "CANVAS_DROP_VERIFY=on but Chromium is not installed: build the image with --build-arg SCREENSHOTS=1, or set CANVAS_DROP_VERIFY=off",
+    );
+  }
+  const runtime = createVerifyRuntime({
+    baseUrl: config.baseUrl,
+    verify,
+    launch: async (args) =>
+      (await chromium.launch({
+        args,
+        chromiumSandbox: config.screenshots.chromiumSandbox,
+      })) as VerifyBrowser,
+  });
+  installVerifyRuntime(runtime);
+  return runtime;
+}

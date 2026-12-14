@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { PAGE_POLICY_CDN_SOURCES, parseVerifyConfig, type VerifyLimits } from "./config.js";
 import { allowedHostsFor } from "./network-gate.js";
 import { verifyReportSchema } from "./output.js";
-import { runVerify } from "./run.js";
+import { runVerify, VerifyLaunchError } from "./run.js";
 import { fakeBrowser, jpeg, type Scene } from "./testing.js";
 
 const PAGE = "https://demo.yvonnickfrin.page/";
@@ -191,6 +191,19 @@ describe("runVerify (fork snotra, VC1)", () => {
     expect(report.consoleErrors).toEqual([{ kind: "console", text: "before the hang" }]);
     expect(report.screenshot).toBeNull();
     expect(trace.browserClosed).toBe(true);
+  });
+});
+
+describe("runVerify — browser launch", () => {
+  it("throws a named error when the browser cannot start, instead of blaming the page", async () => {
+    await expect(
+      runVerify({
+        url: PAGE,
+        launch: () => Promise.reject(new Error("no chromium")),
+        allowed,
+        limits: defaults,
+      }),
+    ).rejects.toBeInstanceOf(VerifyLaunchError);
   });
 });
 

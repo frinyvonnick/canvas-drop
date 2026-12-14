@@ -89,6 +89,14 @@ export interface VerifyBrowser {
   close(): Promise<void>;
 }
 
+/** The browser did not start: a fault of the instance, never of the page. */
+export class VerifyLaunchError extends Error {
+  override name = "VerifyLaunchError";
+  constructor() {
+    super("the verification browser could not start");
+  }
+}
+
 export interface VerifyInput {
   /** The public page address, resolved by the tool from the canvas id. */
   url: string;
@@ -305,8 +313,22 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   // Closing the browser ends whatever the timed-out drive still awaits.
   running.catch(() => {});
   if (launching) {
-    const browser = await launching.catch(() => undefined);
+    const opened = launching;
+    let wait: ReturnType<typeof setTimeout> | undefined;
+    const browser = await Promise.race([
+      opened.then(
+        (handle) => handle,
+        () => "failed" as const,
+      ),
+      new Promise<undefined>((resolve) => {
+        wait = setTimeout(() => resolve(undefined), VERIFY_CLOSE_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(wait);
+    if (browser === "failed") throw new VerifyLaunchError();
     if (browser) await closeWithin(browser, VERIFY_CLOSE_TIMEOUT_MS);
+    // A launch still hanging past the deadline is closed whenever it ends.
+    else void opened.then((late) => closeWithin(late, VERIFY_CLOSE_TIMEOUT_MS)).catch(() => {});
   }
 
   const image = !timedOut && typeof shot === "object" ? shot : undefined;
