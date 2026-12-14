@@ -1,5 +1,11 @@
 import { z } from "zod";
 import { SKIN_NAMES } from "../brand/skins.js";
+import {
+  EMBED_LINK_TTL_SECONDS,
+  EMBED_SECRET_MIN_LENGTH,
+  EMBED_SESSION_TTL_SECONDS,
+  parseEmbedFrameAncestors,
+} from "./embed-env.js";
 
 /**
  * Configuration surface for canvas-drop (BUILD_BRIEF.md §8.1).
@@ -336,6 +342,13 @@ const rawSchema = z
 
     // Error tracking (optional, off unless configured)
     CANVAS_DROP_SENTRY_DSN: z.string().optional(),
+
+    // Fork (snotra): canvas-drop writes the whole page policy itself (embed-env.ts).
+    CANVAS_DROP_PAGE_CSP: z.string().optional(),
+    CANVAS_DROP_EMBED_SECRET: z.string().optional(),
+    CANVAS_DROP_EMBED_FRAME_ANCESTORS: z.string().optional(),
+    CANVAS_DROP_EMBED_LINK_TTL_SECONDS: posInt(EMBED_LINK_TTL_SECONDS),
+    CANVAS_DROP_EMBED_SESSION_TTL_SECONDS: posInt(EMBED_SESSION_TTL_SECONDS),
   })
   .superRefine((r, ctx) => {
     const devMode = r.CANVAS_DROP_AUTH_MODE === "dev";
@@ -513,6 +526,32 @@ const rawSchema = z
         path: ["CANVAS_DROP_ALLOW_MULTI_USER_PATH_MODE"],
         message:
           "path mode with proxy/oidc auth is multi-user and has reduced browser isolation; set CANVAS_DROP_ALLOW_MULTI_USER_PATH_MODE=true to accept the risk, or use subdomain mode (BUILD_BRIEF.md §12.2)",
+      });
+    }
+
+    // Fork (snotra): the embed link signs a frame session, so its key follows the
+    // session secret's rules and never doubles as it.
+    const embedSecret = embedSecretOf(r.CANVAS_DROP_EMBED_SECRET);
+    if (embedSecret !== undefined && embedSecret.length < EMBED_SECRET_MIN_LENGTH) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["CANVAS_DROP_EMBED_SECRET"],
+        message: `an embed secret must be at least ${EMBED_SECRET_MIN_LENGTH} characters`,
+      });
+    }
+    if (embedSecret !== undefined && embedSecret === r.CANVAS_DROP_SESSION_SECRET) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["CANVAS_DROP_EMBED_SECRET"],
+        message: "the embed secret must differ from CANVAS_DROP_SESSION_SECRET",
+      });
+    }
+    const ancestors = parseEmbedFrameAncestors(r.CANVAS_DROP_EMBED_FRAME_ANCESTORS);
+    if ("invalid" in ancestors) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["CANVAS_DROP_EMBED_FRAME_ANCESTORS"],
+        message: `"${ancestors.invalid}" is not an exact https:// origin (no path, query or wildcard)`,
       });
     }
   })
@@ -713,8 +752,28 @@ const rawSchema = z
       },
 
       sentryDsn: r.CANVAS_DROP_SENTRY_DSN,
+
+      // Fork (snotra): page policy (T1) and signed embed link (T2).
+      pageCsp: r.CANVAS_DROP_PAGE_CSP?.trim() ? r.CANVAS_DROP_PAGE_CSP : undefined,
+      embed: {
+        secret: embedSecretOf(r.CANVAS_DROP_EMBED_SECRET),
+        frameAncestors: originsOf(r.CANVAS_DROP_EMBED_FRAME_ANCESTORS),
+        linkTtlSec: r.CANVAS_DROP_EMBED_LINK_TTL_SECONDS,
+        sessionTtlSec: r.CANVAS_DROP_EMBED_SESSION_TTL_SECONDS,
+      },
     };
   });
+
+/** Fork (snotra): a blank embed secret reads as unset (integration off). */
+function embedSecretOf(raw: string | undefined): string | undefined {
+  return raw?.trim() ? raw : undefined;
+}
+
+/** Fork (snotra): origins already validated by the refinement above. */
+function originsOf(raw: string | undefined): string[] {
+  const parsed = parseEmbedFrameAncestors(raw);
+  return "origins" in parsed ? parsed.origins : [];
+}
 
 /** Fully validated, typed configuration. */
 export type Config = z.infer<typeof rawSchema>;
