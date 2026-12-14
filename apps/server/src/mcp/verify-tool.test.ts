@@ -26,12 +26,13 @@ async function* folder(files: Record<string, string>) {
   }
 }
 
-async function setup(client: DbClient) {
+async function setup(client: DbClient, extraEnv: Record<string, string> = {}) {
   // The fake verifier's base URL: pages live on its subdomains.
   const h: Harness = makeHarness(client, {
     config: scenarioConfig({
       CANVAS_DROP_URL_MODE: "subdomain",
       CANVAS_DROP_BASE_URL: "https://canvases.example.com",
+      ...extraEnv,
     }),
   });
   const { users, canvases } = h.repos;
@@ -235,6 +236,19 @@ describe.each(DIALECTS)("verify_canvas (fork VC1) [%s]", (dialect) => {
     expect(runtime.opened).toEqual([]);
   });
 
+  it("PRIVATE_NEEDS_EMBED even with T2 embedding on: VC1 never takes the entry link", async () => {
+    client = await makeTestDb(dialect);
+    const runtime = installFake();
+    const { publish, owner, connect } = await setup(client, {
+      CANVAS_DROP_EMBED_SECRET: "embed-test-secret-0123456789abcdef-0123",
+      CANVAS_DROP_EMBED_FRAME_ANCESTORS: "https://chat.example.com",
+    });
+    const mcp = await connect(owner.id);
+    const restricted = await publish("mine", "private");
+    expect(text(await call(mcp, restricted.id))).toMatch(/^PRIVATE_NEEDS_EMBED:/);
+    expect(runtime.opened).toEqual([]);
+  });
+
   it("VERIFY_BUSY: a second verification while one runs", async () => {
     client = await makeTestDb(dialect);
     const runtime = installFake();
@@ -351,5 +365,15 @@ describe("verify_canvas — registration in the real MCP server", () => {
     const { names, announced } = await surface();
     expect(checkToolInventory(names)).toEqual({ missingFromTable: [], missingFromServer: [] });
     expect(announced).toBe(names.length);
+  });
+
+  it("with T2 merged: create_embed_link and verify_canvas both listed, each with its role", async () => {
+    installFake();
+    const { names } = await surface();
+    expect(names).toEqual(expect.arrayContaining(["create_embed_link", VERIFY_TOOL_NAME]));
+    expect([TOOL_MIN_ROLE.create_embed_link, TOOL_MIN_ROLE.verify_canvas]).toEqual([
+      "any",
+      "editor",
+    ]);
   });
 });
