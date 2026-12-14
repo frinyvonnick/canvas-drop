@@ -14,6 +14,7 @@ import { CHAT_URI, chooserInput, chooserOutput } from "./chat-schema.js";
 import { createEmbedLinkDescriptor } from "./embed-tool.js";
 import { confirmInput, reviewInput } from "./review-schema.js";
 import type { ToolName } from "./tool-roles.js";
+import { verifyCanvasDescriptor } from "./verify-descriptor.js"; // fork (snotra) VC1
 export const MCP_INSTRUCTIONS = [
   "Start with search_canvases for visible projects, list_canvases view=brief for editable projects or list_pins for favorites. Resolve a slug or local link via get_canvas ref. Use ids for edits.",
   "Use choose_canvas for human choices and review_canvas before a requested confirmation. Never substitute whole-draft publication for a missing tool. Refresh discovery or open the editor.",
@@ -885,6 +886,7 @@ const descriptors = {
       warnings: z.array(z.string()),
     }),
   },
+  verify_canvas: verifyCanvasDescriptor, // fork (snotra) VC1
 } satisfies Record<
   ToolName,
   {

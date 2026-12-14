@@ -29,4 +29,5 @@ export {
   loadConfig,
   presentEnvVars,
 } from "./config/env.js";
+export * from "./config/verify-env.js"; // fork (snotra) VC1
 export * from "./tenancy/domain.js";

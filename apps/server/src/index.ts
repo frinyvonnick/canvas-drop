@@ -41,6 +41,7 @@ import { screenshotTrigger } from "./screenshots/trigger.js";
 import { startScreenshotWorker } from "./screenshots/worker.js";
 import { makeStorage } from "./storage/factory.js";
 import { materializeOrg } from "./tenancy/materialize-org.js";
+import { startVerify } from "./verify/runtime.js";
 
 /** Periodic realtime re-authorization (D-RT-6 backstop, §9.7 default 60s). */
 const REALTIME_HEARTBEAT_MS = 60_000;
@@ -64,6 +65,8 @@ async function main() {
   }
 
   const rootLogger = createLogger(config);
+  // Fork (snotra) VC1: verify_canvas, off unless CANVAS_DROP_VERIFY=on; on without Chromium stops here.
+  await startVerify(config, async () => (await import("playwright")).chromium);
 
   // 2. Drivers (DB, storage, auth) — all behind config-selected factories.
   const db = makeDb(config);

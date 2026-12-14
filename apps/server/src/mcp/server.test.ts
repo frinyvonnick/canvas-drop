@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { zipSync } from "fflate";
 import { pino } from "pino";
 import sharp from "sharp";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../app.js";
 import { createAuditLog } from "../audit/audit-log.js";
 import { devStrategy } from "../auth/dev.js";
@@ -39,11 +39,18 @@ import { makeInviteService } from "../invites/testing.js";
 import { memStorage } from "../storage/mem.js";
 import { teamsService } from "../teams/service.js";
 import { uploadService } from "../upload/service.js";
+import { installVerifyRuntime } from "../verify/runtime.js";
+import { fakeVerifyRuntime } from "../verify/testing.js";
 import { buildMcpServer } from "./server.js";
 import { type CanvasToolName, checkToolInventory, TOOL_MIN_ROLE } from "./tool-roles.js";
 
 const silent = pino({ level: "silent" });
 const config = loadConfig({});
+
+// Fork (snotra) VC1: the whole surface as with CANVAS_DROP_VERIFY=on, so the inventory
+// equals the role table; `off` is covered in `verify-tool.test.ts`.
+beforeAll(() => installVerifyRuntime(fakeVerifyRuntime()));
+afterAll(() => installVerifyRuntime(undefined));
 const domainConfig = loadConfig({
   CANVAS_DROP_AUTH_MODE: "dev",
   CANVAS_DROP_ALLOWED_EMAIL_DOMAINS: "example.com",
@@ -3666,6 +3673,7 @@ describe.each(DIALECTS)(
       prune_versions: ({ id }) => ({ id, versions: [99], expectedVersionIds: {} }),
       rollback_canvas: ({ id }) => ({ id, version: 99 }),
       inspect_version: ({ id }) => ({ id, version: 1, versionId: "test" }),
+      verify_canvas: ({ id }) => ({ id }), // fork (snotra) VC1
       get_canvas_file: ({ id }) => ({ id }),
       deploy_canvas: ({ id }) => ({ id, zipBase64: zip({ "index.html": "<h1>m</h1>" }) }),
       publish_changes: ({ id }) => ({

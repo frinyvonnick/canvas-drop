@@ -47,6 +47,7 @@ export const TOOL_MIN_ROLE = {
   unpublish_canvas: "editor",
   get_canvas_usage: "editor",
   inspect_version: "editor",
+  verify_canvas: "editor", // fork (snotra) VC1: registered only when CANVAS_DROP_VERIFY=on
   list_versions: "editor",
   delete_version: "editor",
   preview_version_prune: "editor",

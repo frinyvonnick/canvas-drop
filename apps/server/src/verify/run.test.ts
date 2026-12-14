@@ -1,0 +1,506 @@
+import { loadConfig, type VerifyLimits } from "@canvas-drop/shared";
+import { describe, expect, it } from "vitest";
+import { allowedHostsFor } from "./network-gate.js";
+import { verifyReportSchema } from "./output.js";
+import { runVerify, VerifyLaunchError } from "./run.js";
+import { fakeBrowser, jpeg, type Scene } from "./testing.js";
+
+const PAGE = "https://demo.yvonnickfrin.page/";
+const allowed = allowedHostsFor("https://yvonnickfrin.page", ["cdn.jsdelivr.net"]);
+const defaults = loadConfig({}).verify.limits;
+
+async function verify(scene: Scene, limits: Partial<VerifyLimits> = {}, url = PAGE) {
+  const browser = fakeBrowser(scene);
+  const result = await runVerify({
+    url,
+    launch: browser.launch,
+    allowed,
+    limits: { ...defaults, ...limits },
+  });
+  return { ...result, trace: browser.trace };
+}
+
+describe("runVerify (fork snotra, VC1)", () => {
+  it("reports a healthy page as ok, with its title and a JPEG of the viewport", async () => {
+    const { report, image, trace } = await verify({ title: "Demo" });
+    expect(report).toMatchObject({
+      url: PAGE,
+      status: "ok",
+      httpStatus: 200,
+      loadError: null,
+      title: "Demo",
+      consoleErrors: [],
+      failedRequests: [],
+      blocked: [],
+      truncated: { consoleErrors: false, failedRequests: false },
+      screenshot: { mimeType: "image/jpeg", width: 1280, height: 800 },
+      screenshotError: null,
+    });
+    expect(report.screenshot?.bytes).toBe(image?.length);
+    expect(image?.[0]).toBe(0xff);
+    expect(image?.[1]).toBe(0xd8);
+    expect(trace.screenshotQualities).toEqual([75]);
+  });
+
+  it("opens a 1280x800 context at density 1, service workers and downloads refused", async () => {
+    const { trace } = await verify({});
+    expect(trace.contextOptions).toEqual({
+      viewport: { width: 1280, height: 800 },
+      deviceScaleFactor: 1,
+      serviceWorkers: "block",
+      acceptDownloads: false,
+      bypassCSP: false,
+    });
+  });
+
+  it("always closes the browser it launched", async () => {
+    const { trace } = await verify({ documentStatus: null });
+    expect(trace.launched).toBe(1);
+    expect(trace.browserClosed).toBe(true);
+  });
+
+  it("collects console.error and uncaught exceptions, not warnings", async () => {
+    const { report } = await verify({
+      steps: [
+        { console: "boom", url: "https://demo.yvonnickfrin.page/app.js", line: 11 },
+        { console: "just a warning", type: "warning" },
+        {
+          pageError: "x is not defined",
+          stack:
+            "ReferenceError: x is not defined\n    at https://demo.yvonnickfrin.page/app.js:3:5",
+        },
+      ],
+    });
+    expect(report.status).toBe("errors");
+    expect(report.consoleErrors).toEqual([
+      { kind: "console", text: "boom", source: "https://demo.yvonnickfrin.page/app.js:12" },
+      {
+        kind: "pageerror",
+        text: "x is not defined",
+        source: "https://demo.yvonnickfrin.page/app.js:3",
+      },
+    ]);
+  });
+
+  it("keeps a page policy refusal: a visitor meets it too", async () => {
+    const { report } = await verify({
+      steps: [
+        { console: "Refused to load the script 'https://x.example/a.js' because it violates…" },
+      ],
+    });
+    expect(report.consoleErrors).toHaveLength(1);
+  });
+
+  it("reports a 404 and a network failure on an allowed host", async () => {
+    const { report } = await verify({
+      steps: [
+        { request: "https://demo.yvonnickfrin.page/data.json", status: 404 },
+        {
+          request: "https://demo.yvonnickfrin.page/slow.json",
+          netError: "net::ERR_CONNECTION_RESET",
+        },
+      ],
+    });
+    expect(report.status).toBe("errors");
+    expect(report.failedRequests).toEqual([
+      { url: "https://demo.yvonnickfrin.page/data.json", method: "GET", status: 404 },
+      {
+        url: "https://demo.yvonnickfrin.page/slow.json",
+        method: "GET",
+        status: null,
+        error: "net::ERR_CONNECTION_RESET",
+      },
+    ]);
+  });
+
+  it("cuts and counts another host, by host and reason, without calling it the page's fault", async () => {
+    const { report, trace } = await verify({
+      steps: [
+        { request: "https://evil.example/a.js" },
+        { request: "https://evil.example/b.js" },
+        { request: "http://10.0.1.5/" },
+      ],
+    });
+    expect(trace.aborted).toContain("GET https://evil.example/a.js");
+    expect(report.blocked).toEqual([
+      { host: "evil.example", reason: "other_host", count: 2 },
+      { host: "10.0.1.5", reason: "other_host", count: 1 },
+    ]);
+    expect(report.failedRequests).toEqual([]);
+    // Chromium's own log line for a cut request is already counted in blocked.
+    expect(report.consoleErrors).toEqual([]);
+    expect(report.status).toBe("ok");
+  });
+
+  it("reads a CDN of the list in GET, and cuts a POST to it", async () => {
+    const { report, trace } = await verify({
+      steps: [
+        { request: "https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.js" },
+        { request: "https://cdn.jsdelivr.net/npm/x", method: "POST" },
+      ],
+    });
+    expect(trace.continued).toContain(
+      "GET https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.js",
+    );
+    expect(report.blocked).toEqual([{ host: "cdn.jsdelivr.net", reason: "write", count: 1 }]);
+  });
+
+  it("cuts a write to /v1/ and lets a read through", async () => {
+    const { report, trace } = await verify({
+      steps: [
+        { request: "https://demo.yvonnickfrin.page/v1/ai/chat", method: "POST" },
+        { request: "https://demo.yvonnickfrin.page/v1/kv/state" },
+      ],
+    });
+    expect(trace.fulfilled.map((answer) => answer.request)).toEqual([
+      "POST https://demo.yvonnickfrin.page/v1/ai/chat",
+    ]);
+    expect(trace.continued).toContain("GET https://demo.yvonnickfrin.page/v1/kv/state");
+    expect(report.blocked).toEqual([{ host: "demo.yvonnickfrin.page", reason: "write", count: 1 }]);
+  });
+
+  it("cuts a write from a worker, which has no frame", async () => {
+    const { report, trace } = await verify({
+      steps: [
+        { worker: "https://demo.yvonnickfrin.page/v1/kv/state", method: "POST" },
+        { worker: "https://demo.yvonnickfrin.page/data.json" },
+      ],
+    });
+    expect(trace.fulfilled.map((answer) => answer.request)).toEqual([
+      "POST https://demo.yvonnickfrin.page/v1/kv/state",
+    ]);
+    expect(trace.aborted).toEqual([]);
+    expect(report.blocked).toEqual([{ host: "demo.yvonnickfrin.page", reason: "write", count: 1 }]);
+  });
+
+  it("answers a cut write with an empty 204, so the page does not fail on it, and counts it", async () => {
+    const { report, trace } = await verify({
+      steps: [
+        {
+          request: "https://yvonnickfrin.page/v1/c/demo/kv/state",
+          method: "POST",
+          origin: "https://demo.yvonnickfrin.page",
+        },
+        { request: "https://demo.yvonnickfrin.page/form", method: "PUT" },
+        { request: "https://evil.example/collect", method: "POST" },
+      ],
+    });
+    expect(trace.fulfilled).toEqual([
+      {
+        request: "POST https://yvonnickfrin.page/v1/c/demo/kv/state",
+        status: 204,
+        // The page API lives on the base host: a cross-origin answer needs CORS.
+        headers: {
+          "access-control-allow-origin": "https://demo.yvonnickfrin.page",
+          "access-control-allow-credentials": "true",
+        },
+      },
+      { request: "PUT https://demo.yvonnickfrin.page/form", status: 204, headers: {} },
+    ]);
+    // Another host is still cut, not answered.
+    expect(trace.aborted).toEqual(["POST https://evil.example/collect"]);
+    expect(report.blocked).toEqual([
+      { host: "yvonnickfrin.page", reason: "write", count: 1 },
+      { host: "demo.yvonnickfrin.page", reason: "write", count: 1 },
+      { host: "evil.example", reason: "other_host", count: 1 },
+    ]);
+    expect(report.failedRequests).toEqual([]);
+    expect(report.consoleErrors).toEqual([]);
+    expect(report.status).toBe("ok");
+  });
+
+  it("cuts a WebSocket, and drops Chromium's log line for it", async () => {
+    const { report, trace } = await verify({
+      steps: [{ websocket: "wss://demo.yvonnickfrin.page/v1/realtime?token=abc" }],
+    });
+    expect(trace.websocketsClosed).toEqual(["wss://demo.yvonnickfrin.page/v1/realtime?token=abc"]);
+    expect(report.blocked).toEqual([
+      { host: "demo.yvonnickfrin.page", reason: "websocket", count: 1 },
+    ]);
+    expect(report.consoleErrors).toEqual([]);
+  });
+
+  it("cuts a main-frame navigation off the page's origin, even to an allowed neighbour", async () => {
+    const { report, trace } = await verify({
+      steps: [
+        { navigate: "https://other.yvonnickfrin.page/" },
+        { navigate: "https://phishing.example/" },
+        { navigate: "https://demo.yvonnickfrin.page/next" },
+      ],
+    });
+    expect(trace.aborted).toEqual([
+      "GET https://other.yvonnickfrin.page/",
+      "GET https://phishing.example/",
+    ]);
+    expect(report.blocked).toEqual([
+      { host: "other.yvonnickfrin.page", reason: "navigation", count: 1 },
+      { host: "phishing.example", reason: "navigation", count: 1 },
+    ]);
+  });
+
+  it("closes a popup and cuts its request", async () => {
+    const { report, trace } = await verify({
+      steps: [{ popup: "https://demo.yvonnickfrin.page/other-window" }],
+    });
+    expect(trace.popupsClosed).toBe(1);
+    expect(trace.aborted).toEqual([
+      "GET https://demo.yvonnickfrin.page/other-window",
+      "GET https://demo.yvonnickfrin.page/other-window/app.js",
+    ]);
+    expect(report.blocked).toEqual([
+      { host: "demo.yvonnickfrin.page", reason: "navigation", count: 2 },
+    ]);
+  });
+
+  it("refuses dialogs", async () => {
+    const { trace } = await verify({ steps: [{ dialog: true }] });
+    expect(trace.dialogsDismissed).toBe(1);
+  });
+
+  it("waits the settle time after the load", async () => {
+    const { trace } = await verify({}, { settleMs: 1234 });
+    expect(trace.settleWaits).toEqual([1234]);
+  });
+
+  it("reports load_failed with PAGE_LOAD_FAILED when the page does not answer 200", async () => {
+    const { report } = await verify({ documentStatus: 404, steps: [{ console: "late" }] });
+    expect(report).toMatchObject({
+      status: "load_failed",
+      httpStatus: 404,
+      loadError: "PAGE_LOAD_FAILED",
+    });
+    expect(report.consoleErrors).toHaveLength(1);
+  });
+
+  it("reports load_failed without the browser's message when navigation fails", async () => {
+    const { report } = await verify({ documentStatus: null });
+    expect(report).toMatchObject({
+      status: "load_failed",
+      httpStatus: null,
+      loadError: "PAGE_LOAD_FAILED",
+    });
+    expect(JSON.stringify(report)).not.toContain("ERR_CONNECTION_REFUSED");
+  });
+
+  it("reports timed_out at the deadline, with what it saw, and closes the browser", async () => {
+    const { report, trace } = await verify(
+      { hangOnLoad: true, steps: [{ console: "before the hang" }] },
+      { timeoutMs: 50 },
+    );
+    expect(report).toMatchObject({
+      status: "timed_out",
+      screenshot: null,
+      screenshotError: "TIMED_OUT",
+    });
+    expect(report.consoleErrors).toEqual([{ kind: "console", text: "before the hang" }]);
+    expect(trace.browserClosed).toBe(true);
+  });
+});
+
+describe("runVerify — browser close", () => {
+  const settledWithin = async (promise: Promise<void>, ms: number) => {
+    let settled = false;
+    void promise.then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return settled;
+  };
+
+  it("hands back `closed`, settled only once the browser is really closed", async () => {
+    let finish = () => {};
+    const browser = fakeBrowser({
+      closeGate: new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    });
+    const result = await runVerify({
+      url: PAGE,
+      launch: browser.launch,
+      allowed,
+      limits: defaults,
+      closeTimeoutMs: 10,
+    });
+    expect(result.report.status).toBe("ok");
+    expect(await settledWithin(result.closed, 30)).toBe(false);
+    finish();
+    await result.closed;
+    expect(browser.trace.browserClosed).toBe(true);
+  });
+
+  it("closes a browser whose launch ends past the deadline, and `closed` waits for it", async () => {
+    let start = () => {};
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const browser = fakeBrowser({});
+    const result = await runVerify({
+      url: PAGE,
+      launch: () => started.then(browser.launch),
+      allowed,
+      limits: { ...defaults, timeoutMs: 20 },
+      closeTimeoutMs: 10,
+    });
+    expect(result.report.status).toBe("timed_out");
+    expect(await settledWithin(result.closed, 30)).toBe(false);
+    start();
+    await result.closed;
+    expect(browser.trace.browserClosed).toBe(true);
+  });
+});
+
+describe("runVerify — browser launch", () => {
+  it("throws a named error when the browser cannot start, instead of blaming the page", async () => {
+    await expect(
+      runVerify({
+        url: PAGE,
+        launch: () => Promise.reject(new Error("no chromium")),
+        allowed,
+        limits: defaults,
+      }),
+    ).rejects.toBeInstanceOf(VerifyLaunchError);
+  });
+});
+
+describe("runVerify — limits", () => {
+  it("VERIFY_MAX_REQUESTS: later requests are cut as budget", async () => {
+    const { report, trace } = await verify(
+      {
+        steps: [
+          { request: "https://demo.yvonnickfrin.page/1.js" },
+          { request: "https://demo.yvonnickfrin.page/2.js" },
+        ],
+      },
+      { maxRequests: 2 },
+    );
+    expect(trace.aborted).toEqual(["GET https://demo.yvonnickfrin.page/2.js"]);
+    expect(report.blocked).toEqual([
+      { host: "demo.yvonnickfrin.page", reason: "budget", count: 1 },
+    ]);
+  });
+
+  it("VERIFY_MAX_BYTES: once the budget is spent, later requests are cut", async () => {
+    const { report, trace } = await verify(
+      {
+        steps: [
+          { request: "https://demo.yvonnickfrin.page/big.bin", bytes: 5000 },
+          { request: "https://demo.yvonnickfrin.page/after.js" },
+        ],
+      },
+      { maxBytes: 4000 },
+    );
+    expect(trace.aborted).toEqual(["GET https://demo.yvonnickfrin.page/after.js"]);
+    expect(report.blocked).toEqual([
+      { host: "demo.yvonnickfrin.page", reason: "budget", count: 1 },
+    ]);
+  });
+
+  it("VERIFY_MAX_CONSOLE_ERRORS: the rest is counted, not returned", async () => {
+    const { report } = await verify(
+      { steps: [{ console: "a" }, { console: "b" }, { console: "c" }] },
+      { maxConsoleErrors: 2 },
+    );
+    expect(report.consoleErrors.map((error) => error.text)).toEqual(["a", "b"]);
+    expect(report.truncated.consoleErrors).toBe(true);
+    expect(report.status).toBe("errors");
+  });
+
+  it("VERIFY_MAX_FAILED_REQUESTS: the rest is counted, not returned", async () => {
+    const { report } = await verify(
+      {
+        steps: [
+          { request: "https://demo.yvonnickfrin.page/a", status: 500 },
+          { request: "https://demo.yvonnickfrin.page/b", status: 404 },
+        ],
+      },
+      { maxFailedRequests: 1 },
+    );
+    expect(report.failedRequests).toHaveLength(1);
+    expect(report.truncated.failedRequests).toBe(true);
+  });
+
+  it("VERIFY_MAX_TEXT_CHARS: every message and the title are cut", async () => {
+    const { report } = await verify(
+      { title: "T".repeat(50), steps: [{ console: "x".repeat(50) }] },
+      { maxTextChars: 10 },
+    );
+    expect(report.consoleErrors[0]?.text).toBe(`${"x".repeat(10)}…`);
+    expect(report.title).toBe(`${"T".repeat(10)}…`);
+  });
+
+  it("VERIFY_MAX_SCREENSHOT_BYTES: retaken at quality 50, then dropped with a named error", async () => {
+    const huge = new Uint8Array(3000);
+    const small = await jpeg(16, 10, 50);
+    const retaken = await verify({ screenshots: [huge, small] }, { maxScreenshotBytes: 2000 });
+    expect(retaken.trace.screenshotQualities).toEqual([75, 50]);
+    expect(retaken.image).toEqual(small);
+    expect(retaken.report.screenshot?.bytes).toBe(small.length);
+
+    const dropped = await verify({ screenshots: [huge, huge] }, { maxScreenshotBytes: 2000 });
+    expect(dropped.report.screenshot).toBeNull();
+    expect(dropped.report.screenshotError).toBe("SCREENSHOT_TOO_LARGE");
+    expect(dropped.image).toBeUndefined();
+  });
+});
+
+describe("runVerify — output", () => {
+  it("matches the output schema", async () => {
+    const { report } = await verify({
+      steps: [
+        { console: "boom" },
+        { request: "https://demo.yvonnickfrin.page/x", status: 404 },
+        { request: "https://evil.example/" },
+      ],
+    });
+    expect(verifyReportSchema.safeParse(report).success).toBe(true);
+  });
+
+  it("strips query and fragment from every address, in fields and in texts", async () => {
+    const { report } = await verify(
+      {
+        steps: [
+          { request: "https://demo.yvonnickfrin.page/data.json?key=secret#frag", status: 404 },
+          {
+            console: "fetch https://demo.yvonnickfrin.page/api?session=s3cret failed",
+            url: "https://demo.yvonnickfrin.page/app.js?v=2",
+          },
+        ],
+      },
+      {},
+      "https://demo.yvonnickfrin.page/?from=share#top",
+    );
+    const text = JSON.stringify(report);
+    expect(text).not.toContain("secret");
+    expect(text).not.toContain("s3cret");
+    expect(text).not.toContain("#frag");
+    expect(report.url).toBe("https://demo.yvonnickfrin.page/");
+    expect(report.failedRequests[0]?.url).toBe("https://demo.yvonnickfrin.page/data.json");
+  });
+
+  it("never carries an embed entry address nor a cdl1 or cds1 token, even printed by the page", async () => {
+    const { report } = await verify({
+      title: "cdl1.abc",
+      steps: [
+        {
+          console:
+            "open https://demo.yvonnickfrin.page/.well-known/canvas-drop/embed?t=cdl1.payload.sig",
+        },
+        { console: "token cdl1.payload.sig and cds1.other.sig" },
+        // Glued to a word character, out of reach of a word boundary.
+        { console: "t=x_cdl1.payload.sig and 9cds1.other.sig" },
+        { pageError: "bad /.well-known/canvas-drop/embed" },
+      ],
+    });
+    const text = JSON.stringify(report);
+    expect(text).not.toContain("cdl1");
+    expect(text).not.toContain("cds1");
+    expect(text).not.toContain("/.well-known/canvas-drop/embed");
+    expect(text).toContain("[retiré]");
+  });
+
+  it("returns a real JPEG under the cap", async () => {
+    const { image, report } = await verify({ screenshots: [await jpeg()] });
+    expect(image && image.length <= defaults.maxScreenshotBytes).toBe(true);
+    expect(report.screenshot?.width).toBe(1280);
+  });
+});
