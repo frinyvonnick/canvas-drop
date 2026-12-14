@@ -1,0 +1,82 @@
+import type { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { decideAccessFor, memberPrincipal } from "../canvas/authorization.js";
+import { canvasUrl } from "../canvas/url.js";
+import { EMBED_ENTRY_PATH, embedEnabled } from "../embed/frame-session.js";
+import { signEmbedToken } from "../embed/token.js";
+import type { McpCaller, McpToolDeps } from "./server.js";
+import { fail, ok } from "./tool-kit.js";
+
+/**
+ * Fork (snotra) T2: `create_embed_link`.
+ *
+ * A host app (LibreChat) calls it, through the person's own MCP connection, when it opens
+ * a page in its side panel. It returns a single-use link, valid two minutes, that the
+ * page's entry route exchanges for a partitioned frame session. `_meta.ui.visibility =
+ * ["app"]` keeps it out of the model's tool list, so the link never enters a model
+ * context nor a stored conversation.
+ *
+ * Access: the person's usual right to VIEW the page, decided by `decideAccessFor` exactly
+ * like a page request. Its table entry is therefore `any` (the role table only knows the
+ * management roles); a page the caller cannot open reads "canvas not found".
+ */
+export const createEmbedLinkDescriptor = {
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  description:
+    "For the host app only: a single-use link, valid two minutes, that opens one published page in an embedded frame with the caller's own access. Never show it to a person or a model.",
+  inputSchema: z.object({ id: z.string().describe("Canvas id.") }),
+  outputSchema: z.object({
+    embedUrl: z.string().describe("Entry URL with the link token. Open it in a frame."),
+    expiresAt: z.string().describe("ISO 8601 time after which the link is refused."),
+  }),
+  _meta: { ui: { visibility: ["app"] } },
+};
+
+export type EmbedToolDeps = Pick<
+  McpToolDeps,
+  "config" | "canvases" | "teams" | "audit" | "publicLinksEnabled"
+>;
+
+export function registerEmbedTool(server: McpServer, deps: EmbedToolDeps, caller: McpCaller) {
+  const principal = memberPrincipal({ id: caller.userId, isAdmin: caller.isAdmin }, caller.orgIds);
+  server.registerTool("create_embed_link", createEmbedLinkDescriptor, async ({ id }) => {
+    const config = deps.config;
+    if (!embedEnabled(config)) {
+      return fail("EMBED_DISABLED: embedding is not configured on this instance");
+    }
+    const canvas = await deps.canvases.findById(id);
+    const decision = await decideAccessFor(
+      {
+        canvases: deps.canvases,
+        teams: deps.teams,
+        tenancyActive: caller.tenancyActive,
+        publicLinksEnabled: deps.publicLinksEnabled,
+      },
+      canvas,
+      principal,
+    );
+    if (!canvas || decision.action === "deny") return fail("canvas not found");
+    if (canvas.status !== "active") return fail("NOT_ACTIVE: this canvas is not active");
+    if (!canvas.currentVersionId) return fail("NOT_PUBLISHED: this canvas has no live version");
+
+    const now = Date.now();
+    const token = signEmbedToken(
+      "link",
+      config.embed.secret,
+      { canvasId: canvas.id, userId: caller.userId },
+      config.embed.linkTtlSec,
+      now,
+    );
+    const out = {
+      embedUrl: `${canvasUrl(config, canvas.slug)}${EMBED_ENTRY_PATH}?t=${token}`,
+      expiresAt: new Date((Math.floor(now / 1000) + config.embed.linkTtlSec) * 1000).toISOString(),
+    };
+    deps.audit.recordAudit({
+      action: "embed_link_create",
+      actorId: caller.userId,
+      targetType: "canvas",
+      targetId: canvas.id,
+    });
+    return { ...ok(out), structuredContent: out };
+  });
+}

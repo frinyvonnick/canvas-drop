@@ -77,6 +77,9 @@ export const TOOL_MIN_ROLE = {
   restore_draft_file: "editor",
   restore_draft: "editor",
 
+  // Fork (snotra): view access decided by decideAccessFor inside the tool (embed-tool.ts).
+  create_embed_link: "any",
+
   delete_canvas: "owner",
   transfer_canvas: "owner",
 } as const satisfies Record<string, MinRole | "any">;

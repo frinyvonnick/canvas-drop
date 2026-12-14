@@ -94,6 +94,7 @@ import { PART_BYTES } from "../upload/parts.js";
 import type { UploadService } from "../upload/service.js";
 import { registerChat } from "./chat.js";
 import { registerDraftTools } from "./draft-tools.js";
+import { registerEmbedTool } from "./embed-tool.js";
 import { INLINE_BYTES, publishChanges } from "./inline-upload.js";
 import { registerReview } from "./review.js";
 import { publicCatalog, registerSkills, skillExtension, skills } from "./skills.js";
@@ -494,6 +495,7 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
     tenancyActive: caller.tenancyActive,
   };
   registerChat(server, deps, pinScope, requireRole);
+  registerEmbedTool(server, deps, caller); // fork (snotra)
   registerSkills(server);
   registerReview(server, deps, caller, requireRole, requireMutable);
   server.registerTool(...tool("list_pins"), async () => ok(await listPins(deps, pinScope)));

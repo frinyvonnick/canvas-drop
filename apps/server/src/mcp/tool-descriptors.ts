@@ -11,6 +11,7 @@ import { publishReview, restoreFileShape } from "../draft/service.js";
 import { draftImportRequest } from "../upload/draft-import.js";
 import { partOperation } from "../upload/parts.js";
 import { CHAT_URI, chooserInput, chooserOutput } from "./chat-schema.js";
+import { createEmbedLinkDescriptor } from "./embed-tool.js";
 import { confirmInput, reviewInput } from "./review-schema.js";
 import type { ToolName } from "./tool-roles.js";
 export const MCP_INSTRUCTIONS = [
@@ -59,6 +60,7 @@ export type InlineDraft = z.infer<typeof inline>;
 // A stateless HTTP request needs a fresh SDK server and handlers but not new
 // Zod schemas. Only immutable, caller-independent metadata lives at module scope.
 const descriptors = {
+  create_embed_link: createEmbedLinkDescriptor, // fork (snotra)
   review_canvas: {
     annotations: add,
     description:
