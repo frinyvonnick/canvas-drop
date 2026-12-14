@@ -4,6 +4,7 @@ import {
   EMBED_LINK_TTL_SECONDS,
   EMBED_SECRET_MIN_LENGTH,
   EMBED_SESSION_TTL_SECONDS,
+  isHeaderSafe,
   parseEmbedFrameAncestors,
 } from "./embed-env.js";
 
@@ -526,6 +527,15 @@ const rawSchema = z
         path: ["CANVAS_DROP_ALLOW_MULTI_USER_PATH_MODE"],
         message:
           "path mode with proxy/oidc auth is multi-user and has reduced browser isolation; set CANVAS_DROP_ALLOW_MULTI_USER_PATH_MODE=true to accept the risk, or use subdomain mode (BUILD_BRIEF.md §12.2)",
+      });
+    }
+
+    // Fork (snotra): the page policy is written as a header on every page response.
+    if (r.CANVAS_DROP_PAGE_CSP !== undefined && !isHeaderSafe(r.CANVAS_DROP_PAGE_CSP)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["CANVAS_DROP_PAGE_CSP"],
+        message: "a page policy must hold on one line, without control characters",
       });
     }
 

@@ -19,6 +19,15 @@ describe("page policy config (fork T1)", () => {
     expect(loadConfig(devEnv({ CANVAS_DROP_PAGE_CSP: policy })).pageCsp).toBe(policy);
   });
 
+  it.each([
+    ["a line feed", "default-src 'none'\nX-Injected: 1"],
+    ["a carriage return", "default-src 'none'\r"],
+  ])("refuses a page policy with %s, which no header can carry", (_label, policy) => {
+    expect(() => loadConfig(devEnv({ CANVAS_DROP_PAGE_CSP: policy }))).toThrow(
+      /CANVAS_DROP_PAGE_CSP/,
+    );
+  });
+
   it("treats a blank page policy as unset", () => {
     expect(loadConfig(devEnv({ CANVAS_DROP_PAGE_CSP: "   " })).pageCsp).toBeUndefined();
   });
@@ -65,6 +74,12 @@ describe("embed link config (fork T2)", () => {
     ["a keyword", "'self'"],
     ["credentials", "https://u:p@chat.example.dev"],
     ["a query", "https://chat.example.dev?x=1"],
+    // Each origin lands inside the `frame-ancestors` directive: a `;` would end it and
+    // inject another directive, a `,` would start a second policy, a quote a keyword.
+    ["a semicolon that injects a directive", "https://chat.example.dev;script-src"],
+    ["a comma that starts a second policy", "https://chat.example.dev,x.dev"],
+    ["a quote", "https://chat.example.dev'"],
+    ["a character no host name has", "https://chat.example.dev!"],
   ])("refuses an embed origin with %s", (_label, origin) => {
     expect(() => loadConfig(devEnv({ CANVAS_DROP_EMBED_FRAME_ANCESTORS: origin }))).toThrow(
       /CANVAS_DROP_EMBED_FRAME_ANCESTORS/,
