@@ -30,6 +30,7 @@ import { usersRepository } from "./db/repositories/users.js";
 import { versionsRepository } from "./db/repositories/versions.js";
 import { deployEngine } from "./deploy/engine.js";
 import { seedDefaultTemplates } from "./email/templates.js";
+import { assertPagePolicyConfigured } from "./embed/page-policy.js";
 import { createLogger } from "./log/logger.js";
 import { runOpsCli } from "./ops/cli.js";
 import { createHub } from "./realtime/hub.js";
@@ -53,6 +54,7 @@ async function main() {
   let config: ReturnType<typeof loadConfig>;
   try {
     config = loadConfig();
+    assertPagePolicyConfigured(config); // fork (snotra): no page served without a policy
   } catch (err) {
     if (err instanceof ConfigError) {
       process.stderr.write(`${err.message}\n`);

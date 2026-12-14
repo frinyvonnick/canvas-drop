@@ -55,6 +55,7 @@ import type { DeployEngine } from "./deploy/engine.js";
 import { docsRoutes } from "./docs/routes.js";
 import type { Mailer } from "./email/mailer.js";
 import { noopMailer } from "./email/noop.js";
+import { pagePolicy } from "./embed/page-policy.js";
 import { checkHealth } from "./health.js";
 import { brandAssetRoutes } from "./http/brand-assets.js";
 import { canvasApiPreflight } from "./http/canvas-api-isolation.js";
@@ -275,6 +276,7 @@ export function buildApp(deps: BuildAppDeps): Hono<AppEnv> {
     c.set("config", deps.config);
     await next();
   });
+  app.use("*", pagePolicy(deps.config)); // fork (snotra): see embed/page-policy.ts
 
   app.use("*", requestLogger(deps.rootLogger));
 
