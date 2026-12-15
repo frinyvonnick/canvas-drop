@@ -166,7 +166,8 @@ export interface Harness {
 
 export function makeHarness(
   client: DbClient,
-  opts: { config?: Config; aiProvider?: ModelProvider } = {},
+  // fork (snotra) VC2: `strategy`, for a browser that carries no identity of its own.
+  opts: { config?: Config; aiProvider?: ModelProvider; strategy?: AuthStrategy } = {},
 ): Harness {
   const config = opts.config ?? scenarioConfig();
   const users = usersRepository(client);
@@ -199,7 +200,7 @@ export function makeHarness(
     config,
     db: client,
     rootLogger: silent,
-    strategy: headerStrategy(),
+    strategy: opts.strategy ?? headerStrategy(),
     users,
     canvases,
     versions,

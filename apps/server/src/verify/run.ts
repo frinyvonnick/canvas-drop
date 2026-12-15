@@ -19,8 +19,14 @@ import { scrubText, scrubUrl, type VerifyReport } from "./output.js";
  * requests are cut the same way. A write the gate cuts is answered with an empty 204,
  * as if it had worked: the page goes on as a visitor's would, and nothing is written.
  * Any other cut request is aborted. WebSockets, dialogs, downloads and service workers
- * are refused. The page is the public address, as a visitor opens it: no cookie, no
- * capture token.
+ * are refused. The page is the public address, as a visitor opens it: no capture token.
+ *
+ * VC2: a non-public page is opened with the caller's rights. The tool hands an entry link
+ * of T2, made in memory for the caller; the browser opens it first, which sets the frame
+ * cookie, then opens the page itself. The entry is a step apart: nothing of it is
+ * reported (listeners record only once the page itself is opened), and a refused entry
+ * reads as `EMBED_ENTRY_FAILED`, never as Playwright's message, which quotes the link.
+ * The gate already holds during the entry: a write is cut with the caller's rights too.
  *
  * Structurally typed against the minimal Playwright surface it drives, like the
  * capture engine (`screenshots/capture.ts`), so the unit tests use a scripted page.
@@ -89,7 +95,7 @@ export interface VerifyPage {
   mainFrame(): VerifyFrame;
   goto(
     url: string,
-    options: { waitUntil: "load"; timeout: number },
+    options: { waitUntil: "load" | "commit"; timeout: number },
   ): Promise<VerifyResponse | null>;
   waitForTimeout(ms: number): Promise<void>;
   title(): Promise<string>;
@@ -126,8 +132,13 @@ export class VerifyLaunchError extends Error {
 }
 
 export interface VerifyInput {
-  /** The public page address, resolved by the tool from the canvas id. */
+  /** The page address, resolved by the tool from the canvas id. */
   url: string;
+  /**
+   * VC2: the entry link of T2 the tool made for the caller, opened before the page.
+   * Absent for a public page. Never reported, never logged.
+   */
+  entryUrl?: string;
   launch: () => Promise<VerifyBrowser>;
   allowed: AllowedHosts;
   limits: VerifyLimits;
@@ -206,6 +217,15 @@ function sourceOfStack(stack: string | undefined): string | undefined {
   return frame ? `${frame[1]}:${frame[2]}` : undefined;
 }
 
+/** Same address, query and fragment aside: the entry landed on the page, not elsewhere. */
+function sameDocument(address: string, expected: string): boolean {
+  const landed = URL.parse(address);
+  const target = URL.parse(expected);
+  return (
+    !!landed && !!target && landed.origin === target.origin && landed.pathname === target.pathname
+  );
+}
+
 function hostOf(address: string): string {
   return URL.parse(address)?.hostname ?? "";
 }
@@ -243,6 +263,9 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   let bytes = 0;
   let httpStatus: number | null = null;
   let loaded = false;
+  /** Listeners record nothing before the page itself is opened (the entry is not seen). */
+  let observing = false;
+  let entryFailed = false;
   /** The document answered: from then on the main frame keeps the page's origin. */
   let reached = false;
   const pageOrigin = URL.parse(input.url)?.origin ?? "";
@@ -252,6 +275,26 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
     | "too_large"
     | "failed"
     | undefined;
+
+  let lastEntryStatus: number | null = null;
+  /**
+   * Open the entry link and wait for the page it redirects to: true once the frame
+   * session is set and the page answered 200 at its own address.
+   */
+  const enter = async (
+    page: VerifyPage,
+    entryUrl: string,
+    pageUrl: string,
+    timeLeft: () => number,
+  ): Promise<boolean> => {
+    try {
+      const landed = await page.goto(entryUrl, { waitUntil: "commit", timeout: timeLeft() });
+      lastEntryStatus = landed?.status() ?? null;
+      return lastEntryStatus === 200 && sameDocument(landed?.url() ?? "", pageUrl);
+    } catch {
+      return false;
+    }
+  };
 
   let launching: Promise<VerifyBrowser> | undefined;
   const drive = async () => {
@@ -273,6 +316,7 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       void dialog.dismiss().catch(() => {});
     });
     page.on("console", (message) => {
+      if (!observing) return;
       if (message.type() !== "error" || BROWSER_NETWORK_LOG.test(message.text())) return;
       const { url, lineNumber } = message.location();
       seen.consoleError({
@@ -282,10 +326,12 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       });
     });
     page.on("pageerror", (error) => {
+      if (!observing) return;
       const source = sourceOfStack(error.stack);
       seen.consoleError({ kind: "pageerror", text: error.message, ...(source ? { source } : {}) });
     });
     page.on("response", (response) => {
+      if (!observing) return;
       if (response.request().isNavigationRequest() && isMainFrame(response.request())) {
         reached = true;
       }
@@ -298,7 +344,7 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       }
     });
     page.on("requestfailed", (request) => {
-      if (cut.has(request)) return;
+      if (!observing || cut.has(request)) return;
       seen.failedRequest({
         url: request.url(),
         method: request.method(),
@@ -353,7 +399,7 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       const decision = decide(request);
       if (decision.allow) return route.continue().catch(() => {});
       cut.add(request);
-      seen.block(decision.host, decision.reason);
+      if (observing) seen.block(decision.host, decision.reason);
       if (decision.reason === "write") {
         return writeAnswerHeaders(request)
           .then((headers) => route.fulfill({ status: VERIFY_WRITE_ANSWER_STATUS, headers }))
@@ -362,10 +408,18 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       return route.abort("blockedbyclient").catch(() => {});
     });
     await context.routeWebSocket(/.*/, (socket) => {
-      seen.block(hostOf(socket.url()), "websocket");
+      if (observing) seen.block(hostOf(socket.url()), "websocket");
       return socket.close().catch(() => {});
     });
 
+    if (input.entryUrl && !(await enter(page, input.entryUrl, input.url, remaining))) {
+      entryFailed = true;
+      httpStatus = lastEntryStatus;
+      title = await page.title().catch(() => "");
+      shot = await capture(page, limits, remaining);
+      return;
+    }
+    observing = true;
     try {
       const response = await page.goto(input.url, { waitUntil: "load", timeout: remaining() });
       httpStatus = response?.status() ?? null;
@@ -434,7 +488,8 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
     url: scrubUrl(input.url),
     status,
     httpStatus,
-    loadError: status === "load_failed" ? "PAGE_LOAD_FAILED" : null,
+    loadError:
+      status !== "load_failed" ? null : entryFailed ? "EMBED_ENTRY_FAILED" : "PAGE_LOAD_FAILED",
     title: seen.text(title),
     durationMs,
     ...snapshot,

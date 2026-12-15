@@ -1,8 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { isAnonymouslyPublic, resolvePublicLinkEnabled } from "../canvas/authorization.js";
 import { canvasUrl } from "../canvas/url.js";
+import { embedEnabled } from "../embed/frame-session.js";
 import { VerifyLaunchError } from "../verify/run.js";
 import { installedVerifyRuntime, type VerifyRuntime } from "../verify/runtime.js";
+import { makeEmbedLink } from "./embed-tool.js";
 import type { McpCaller, McpToolDeps, RequireRole } from "./server.js";
 import { tool } from "./tool-descriptors.js";
 import { fail } from "./tool-kit.js";
@@ -20,10 +22,13 @@ import { VERIFY_TOOL_NAME, type VerifyToolOutput } from "./verify-descriptor.js"
  * (`TOOL_MIN_ROLE`). An unknown page, and one the caller may not edit, read alike as
  * `canvas not found`. The model verifies a page it just published, so it edits it.
  *
- * VC1 opens public pages only: no cookie, no entry link. A page is public when
- * `isAnonymouslyPublic` says so and the public link is in service
- * (`resolvePublicLinkEnabled`); any other page is refused with PRIVATE_NEEDS_EMBED until
- * VC2 (entry link of T2).
+ * A public page is opened as an anonymous visitor: no cookie, no entry link. A page is
+ * public when `isAnonymouslyPublic` says so and the public link is in service
+ * (`resolvePublicLinkEnabled`). VC2: any other page is opened with the caller's rights,
+ * through the entry link of T2, made here in memory for the caller, by the function
+ * that serves `create_embed_link`. The link goes to the browser only: never in the
+ * answer, the audit nor a log. With embedding off, such a page is refused with
+ * PRIVATE_NEEDS_EMBED.
  */
 export {
   VERIFY_TOOL_NAME,
@@ -63,7 +68,6 @@ export function registerVerifyTool(
       ? await deps.versions.findById(canvas.currentVersionId)
       : null;
     if (!version) return fail("NOT_PUBLISHED: this canvas has no live version");
-    // VC1: the browser carries no identity, so it must see what an anonymous visitor sees.
     const isPublic =
       isAnonymouslyPublic(
         canvas.access,
@@ -71,9 +75,10 @@ export function registerVerifyTool(
         canvas.sharedExpiresAt,
         Date.now(),
       ) && (await resolvePublicLinkEnabled(deps.canvases, canvas, deps.publicLinksEnabled));
-    if (!isPublic) {
+    const config = deps.config;
+    if (!isPublic && !embedEnabled(config)) {
       return fail(
-        "PRIVATE_NEEDS_EMBED: only public pages can be verified for now; this one needs the viewer's own access",
+        "PRIVATE_NEEDS_EMBED: this page is not public and embedding is off on this instance, so it cannot be opened with your access",
       );
     }
 
@@ -82,7 +87,13 @@ export function registerVerifyTool(
     // The slot is held until the browser is really closed, past the answer if need be.
     let closed: Promise<void> | undefined;
     try {
-      const run = await runtime.run(canvasUrl(deps.config, canvas.slug));
+      const url = canvasUrl(config, canvas.slug);
+      // VC2: the caller's own entry link, made at the last moment (valid two minutes).
+      const entryUrl =
+        !isPublic && embedEnabled(config)
+          ? makeEmbedLink(config, canvas, caller.userId).embedUrl
+          : undefined;
+      const run = await runtime.run(url, entryUrl);
       closed = run.closed;
       const { report, image } = run;
       const out: VerifyToolOutput = { canvasId: canvas.id, version: version.number, ...report };

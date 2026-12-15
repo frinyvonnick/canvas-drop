@@ -5,6 +5,7 @@ import { canvasUrl } from "../canvas/url.js";
 import type { DbClient } from "../db/factory.js";
 import { auditRepository } from "../db/repositories/audit.js";
 import { DIALECTS, makeTestDb } from "../db/testing.js";
+import { verifyEmbedToken } from "../embed/token.js";
 import {
   connectMcp,
   type Harness,
@@ -19,6 +20,11 @@ import { VERIFY_TOOL_NAME, verifyToolOutputSchema } from "./verify-tool.js";
 // Fork (snotra) VC1: `verify_canvas`, public pages, through the real MCP server and its
 // shared role gate. The browser is a scripted fake; the real one is proven in
 // `verify/run.integration.test.ts`.
+
+const EMBED_ENV = {
+  CANVAS_DROP_EMBED_SECRET: "embed-test-secret-0123456789abcdef-0123",
+  CANVAS_DROP_EMBED_FRAME_ANCESTORS: "https://chat.example.com",
+};
 
 async function* folder(files: Record<string, string>) {
   for (const [path, content] of Object.entries(files)) {
@@ -215,7 +221,7 @@ describe.each(DIALECTS)("verify_canvas (fork VC1) [%s]", (dialect) => {
     expect(text(await call(await connect(stranger.id), page.id))).toBe("canvas not found");
   });
 
-  it("PRIVATE_NEEDS_EMBED: restricted, organisation, password, expired share, public link off", async () => {
+  it("PRIVATE_NEEDS_EMBED with embedding off: restricted, organisation, password, expired share, public link off", async () => {
     client = await makeTestDb(dialect);
     const runtime = installFake();
     const { canvases, users, publish, owner, connect } = await setup(client);
@@ -236,17 +242,38 @@ describe.each(DIALECTS)("verify_canvas (fork VC1) [%s]", (dialect) => {
     expect(runtime.opened).toEqual([]);
   });
 
-  it("PRIVATE_NEEDS_EMBED even with T2 embedding on: VC1 never takes the entry link", async () => {
+  it("VC2: with T2 embedding on, a non-public page is entered by a link made for the caller", async () => {
     client = await makeTestDb(dialect);
-    const runtime = installFake();
-    const { publish, owner, connect } = await setup(client, {
-      CANVAS_DROP_EMBED_SECRET: "embed-test-secret-0123456789abcdef-0123",
-      CANVAS_DROP_EMBED_FRAME_ANCESTORS: "https://chat.example.com",
-    });
-    const mcp = await connect(owner.id);
+    const runtime = installFake({ title: "Mine" });
+    const { h, canvases, publish, owner, editor, connect } = await setup(client, EMBED_ENV);
     const restricted = await publish("mine", "private");
-    expect(text(await call(mcp, restricted.id))).toMatch(/^PRIVATE_NEEDS_EMBED:/);
-    expect(runtime.opened).toEqual([]);
+    const locked = await publish("locked", "public_link");
+    await canvases.setPassword(locked.id, "argon2-hash-placeholder");
+    for (const [caller, page] of [
+      [owner, restricted],
+      [editor, locked],
+    ] as const) {
+      const result: Result = await call(await connect(caller.id), page.id);
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({ canvasId: page.id, status: "ok" });
+      const entry = runtime.entered.at(-1) ?? "";
+      const pageUrl = canvasUrl(h.config, page.slug);
+      expect(runtime.opened.at(-1)).toBe(pageUrl);
+      expect(entry.startsWith(`${pageUrl}.well-known/canvas-drop/embed?t=cdl1.`)).toBe(true);
+      const claims = verifyEmbedToken(
+        "link",
+        EMBED_ENV.CANVAS_DROP_EMBED_SECRET,
+        new URL(entry).searchParams.get("t") ?? undefined,
+      );
+      expect(claims).toMatchObject({ canvasId: page.id, userId: caller.id });
+      const all = JSON.stringify(result);
+      expect(all).not.toContain("cdl1");
+      expect(all).not.toContain("/.well-known/canvas-drop/embed");
+    }
+    // A public page needs no entry link: no identity is carried.
+    const open = await publish("open", "public_link");
+    await call(await connect(owner.id), open.id);
+    expect(runtime.entered).toHaveLength(2);
   });
 
   it("VERIFY_BUSY: a second verification while one runs", async () => {

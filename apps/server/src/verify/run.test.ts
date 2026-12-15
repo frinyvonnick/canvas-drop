@@ -504,3 +504,48 @@ describe("runVerify — output", () => {
     expect(report.screenshot?.width).toBe(1280);
   });
 });
+
+describe("runVerify — entry link of T2 (fork snotra, VC2)", () => {
+  const ENTRY = `${PAGE}.well-known/canvas-drop/embed?t=cdl1.payload.signature`;
+  async function enter(scene: Scene) {
+    const browser = fakeBrowser(scene);
+    const result = await runVerify({
+      url: PAGE,
+      entryUrl: ENTRY,
+      launch: browser.launch,
+      allowed,
+      limits: defaults,
+    });
+    return { ...result, trace: browser.trace };
+  }
+
+  it("goes through the entry first, then opens and observes the page itself", async () => {
+    const { report, trace } = await enter({ title: "Mine", steps: [{ console: "boom" }] });
+    expect(trace.continued).toEqual([`GET ${ENTRY}`, `GET ${PAGE}`]);
+    expect(report).toMatchObject({ url: PAGE, status: "errors", httpStatus: 200 });
+    // The page's steps are seen once, on the observed opening only.
+    expect(report.consoleErrors).toEqual([{ kind: "console", text: "boom" }]);
+    expect(JSON.stringify(report)).not.toContain("cdl1");
+  });
+
+  it("a refused entry is load_failed, EMBED_ENTRY_FAILED, and the page is not opened", async () => {
+    const { report, trace } = await enter({ entryStatus: 401 });
+    expect(report).toMatchObject({
+      url: PAGE,
+      status: "load_failed",
+      httpStatus: 401,
+      loadError: "EMBED_ENTRY_FAILED",
+      failedRequests: [],
+    });
+    expect(trace.continued).toEqual([`GET ${ENTRY}`]);
+    expect(trace.browserClosed).toBe(true);
+    expect(JSON.stringify(report)).not.toContain("cdl1");
+    expect(JSON.stringify(report)).not.toContain(".well-known");
+  });
+
+  it("an entry that cannot be reached is EMBED_ENTRY_FAILED too, with no Playwright message", async () => {
+    const { report } = await enter({ entryStatus: null });
+    expect(report.loadError).toBe("EMBED_ENTRY_FAILED");
+    expect(JSON.stringify(report)).not.toContain("cdl1");
+  });
+});

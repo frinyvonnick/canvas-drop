@@ -11,7 +11,9 @@ commit amont construit en production le 14/12. Elle sert trois tranches de la sp
   section « L'outil `verify_canvas` ».
 
 VC1 a été écrit sur la branche `verify-canvas`, partie elle aussi de `87f8ec6c`, puis fusionné
-ici. VC2 (pages privées par le lien d'entrée) n'est pas fait.
+ici. VC2 (pages privées par le lien d'entrée) est écrit sur la branche `verify-private-page`,
+partie de `snotra` (`c7a867e`) : tranche V1 de la spec des agents spécialisés du dépôt Snotra
+(`docs/reference/spec-agents-specialises-librechat.md`, § « Les pages privées »).
 
 Le code neuf vit dans :
 
@@ -136,13 +138,20 @@ adresse perd sa requête et son fragment, et l'adresse d'entrée de T2 comme les
 | `canvas not found` | page inconnue ou que la personne ne peut pas éditer |
 | `ARCHIVED:` | page archivée, pour qui l'édite |
 | `NOT_PUBLISHED:` | page sans version en ligne |
-| `PRIVATE_NEEDS_EMBED:` | page qu'un visiteur anonyme ne peut pas ouvrir (restreinte, organisation, mot de passe, partage expiré, lien public hors service), même quand l'intégration de T2 est configurée |
+| `PRIVATE_NEEDS_EMBED:` | page qu'un visiteur anonyme ne peut pas ouvrir (restreinte, organisation, mot de passe, partage expiré, lien public hors service), quand l'intégration de T2 est coupée. Configurée, une telle page s'ouvre avec les droits de l'appelant (VC2) |
 | `VERIFY_BUSY:` | une autre vérification tourne déjà |
 | `VERIFY_UNAVAILABLE:` | Chromium n'a pas démarré |
 
 ### Le navigateur
 
-- Aucun cookie, aucune identité : la page est vue comme par un visiteur anonyme.
+- Page publique : aucun cookie, aucune identité ; la page est vue comme par un visiteur anonyme.
+- Toute autre page (VC2) : l'outil fabrique en mémoire le lien d'entrée de T2 au nom de
+  l'appelant, par la fonction de `create_embed_link` (`makeEmbedLink`). Le navigateur l'ouvre
+  d'abord, ce qui pose le cookie de cadre, puis ouvre la page elle-même. L'entrée est une
+  étape à part : rien n'en est relevé, et un refus rend `load_failed` avec `loadError:
+  EMBED_ENTRY_FAILED` et le statut HTTP, jamais le message de Playwright. Le lien ne sort ni
+  dans la réponse, ni dans le journal d'audit (seul `embed_session_start` de l'entrée s'y
+  ajoute). La garde des écritures tient aussi avec ces droits.
 - La politique des pages de T1 s'applique (`bypassCSP: false`) : le vérificateur voit les
   refus de la politique dans `consoleErrors`, comme la console d'un visiteur. Il ne glisse
   aucun script dans la page ; titre, capture, console et requêtes passent hors de la
@@ -197,9 +206,12 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
   sur tout l'hôte de la page ; seule la garde de l'amont (`canvas-host-guard.ts`) y ferme
   l'API de gestion, `/mcp` et `/v1/canvases`, comme pour la session normale. Un test le fixe.
 
-- **VC1 ne vérifie que les pages publiques.** Une page privée rend `PRIVATE_NEEDS_EMBED`
-  jusqu'à VC2, qui la remplacera par le passage par le lien d'entrée
-  (`loadError: EMBED_ENTRY_FAILED` en cas d'échec).
+- **VC2 ouvre une page privée deux fois.** L'entrée charge déjà la page (redirection `303`),
+  sans relevé, puis la page se recharge pour être observée. Les écritures du premier
+  chargement sont coupées aussi, mais ne sont pas comptées dans `blocked`.
+- **VC2 n'est prouvé qu'en mode `path` sur `http://localhost`.** Chromium y accepte le cookie
+  `__Secure-` partitionné. Le mode `subdomain` (cookie posé sur `.<hôte de base>`) en `https`
+  n'est pas essayé hors de la prod.
 - **Contrôle des CDN au démarrage, au plus près.** Il lit les hôtes de toutes les sources
   `https://` de `CANVAS_DROP_PAGE_CSP`, `frame-ancestors` compris, et ne comprend ni joker
   (`https://*.exemple.com`) ni source sans schéma : un hôte couvert par eux seuls fait refuser le démarrage. La
@@ -222,7 +234,7 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
 pnpm install
 pnpm exec vitest run apps/server/src/embed apps/server/src/verify apps/server/src/mcp packages/shared
 # Vrai Chromium, à la demande :
-CANVAS_DROP_TEST_SCREENSHOTS=1 pnpm exec vitest run apps/server/src/verify/run.integration.test.ts apps/server/src/verify/page-policy.integration.test.ts
+CANVAS_DROP_TEST_SCREENSHOTS=1 pnpm exec vitest run apps/server/src/verify/run.integration.test.ts apps/server/src/verify/page-policy.integration.test.ts apps/server/src/mcp/verify-private.integration.test.ts
 ```
 
 `apps/server/src/mcp/server.test.ts` installe un runtime de vérification factice pour tout le
@@ -244,3 +256,4 @@ porte le commentaire `fork (snotra)` ou `fork (snotra) VC1`.
 | `apps/server/src/mcp/tool-descriptors.ts` | entrée `create_embed_link` | import de `verifyCanvasDescriptor` ; entrée `verify_canvas` en fin de table |
 | `apps/server/src/mcp/server.ts` | `registerEmbedTool(server, deps, caller)` | `registerVerifyTool(server, deps, caller, requireRole)` après `list_pins` ; dans `whoami`, `catalog.tools` moins `verifyToolsHidden()` |
 | `apps/server/src/mcp/server.test.ts` | — | runtime factice (`beforeAll` / `afterAll`) ; entrée `verify_canvas` dans la matrice des rôles |
+| `apps/server/src/integration/scenario-harness.ts` | — | VC2 : option `strategy` de `makeHarness` (une identité par en-tête seulement, pour un navigateur sans identité) |

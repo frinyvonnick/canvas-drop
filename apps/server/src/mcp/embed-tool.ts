@@ -1,3 +1,4 @@
+import type { Config } from "@canvas-drop/shared";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { decideAccessFor, memberPrincipal } from "../canvas/authorization.js";
@@ -32,6 +33,30 @@ export const createEmbedLinkDescriptor = {
   _meta: { ui: { visibility: ["app"] } },
 };
 
+/**
+ * The entry link of one page for one person, signed in memory. `create_embed_link` hands
+ * it to the host app; `verify_canvas` (VC2) opens it in its own browser and never returns
+ * it. Embedding must be on (`embedEnabled`).
+ */
+export function makeEmbedLink(
+  config: Config & { embed: { secret: string } },
+  canvas: { id: string; slug: string },
+  userId: string,
+  now: number = Date.now(),
+): { embedUrl: string; expiresAt: string } {
+  const token = signEmbedToken(
+    "link",
+    config.embed.secret,
+    { canvasId: canvas.id, userId },
+    config.embed.linkTtlSec,
+    now,
+  );
+  return {
+    embedUrl: `${canvasUrl(config, canvas.slug)}${EMBED_ENTRY_PATH}?t=${token}`,
+    expiresAt: new Date((Math.floor(now / 1000) + config.embed.linkTtlSec) * 1000).toISOString(),
+  };
+}
+
 export type EmbedToolDeps = Pick<
   McpToolDeps,
   "config" | "canvases" | "teams" | "audit" | "publicLinksEnabled"
@@ -59,18 +84,7 @@ export function registerEmbedTool(server: McpServer, deps: EmbedToolDeps, caller
     if (!canvas || decision.action === "deny") return fail("canvas not found");
     if (!canvas.currentVersionId) return fail("NOT_PUBLISHED: this canvas has no live version");
 
-    const now = Date.now();
-    const token = signEmbedToken(
-      "link",
-      config.embed.secret,
-      { canvasId: canvas.id, userId: caller.userId },
-      config.embed.linkTtlSec,
-      now,
-    );
-    const out = {
-      embedUrl: `${canvasUrl(config, canvas.slug)}${EMBED_ENTRY_PATH}?t=${token}`,
-      expiresAt: new Date((Math.floor(now / 1000) + config.embed.linkTtlSec) * 1000).toISOString(),
-    };
+    const out = makeEmbedLink(config, canvas, caller.userId);
     deps.audit.recordAudit({
       action: "embed_link_create",
       actorId: caller.userId,
