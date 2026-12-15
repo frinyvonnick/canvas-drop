@@ -29,6 +29,22 @@ export const VERIFY_MAX_SCREENSHOT_BYTES = 1024 * 1024;
 /** Verifications at once. One more is refused with VERIFY_BUSY. */
 export const VERIFY_CONCURRENCY = 1;
 
+// V2 (spec of the specialised agents, « Les gestes sur une page »): the gesture caps.
+// The test pages of V2 (a timer: click, read, wait 2 s, read; a tracker: click, read)
+// play in about 2.5 s; the caps leave room for a longer path and stay inside the call.
+/** Gestures per call. More are refused before the browser opens. */
+export const VERIFY_MAX_STEPS = 20;
+/** How long one gesture waits for its target; past it, `target_not_found` or `timed_out`. */
+export const VERIFY_STEP_TIMEOUT_MS = 2_000;
+/** The longest `wait`. A longer one is refused before the browser opens. */
+export const VERIFY_MAX_WAIT_MS = 5_000;
+/** All the gestures of a call, inside VERIFY_TIMEOUT_MS. Past it, the rest is skipped. */
+export const VERIFY_STEPS_TIMEOUT_MS = 10_000;
+/** The longest text a `fill` may type. */
+export const VERIFY_MAX_FILL_CHARS = 500;
+/** Every text a `read` returns is cut to this length. */
+export const VERIFY_MAX_READ_CHARS = 2_000;
+
 export interface VerifyLimits {
   timeoutMs: number;
   settleMs: number;
@@ -39,6 +55,12 @@ export interface VerifyLimits {
   maxTextChars: number;
   maxScreenshotBytes: number;
   concurrency: number;
+  maxSteps: number;
+  stepTimeoutMs: number;
+  maxWaitMs: number;
+  stepsTimeoutMs: number;
+  maxFillChars: number;
+  maxReadChars: number;
 }
 
 export interface VerifyConfig {
@@ -68,6 +90,12 @@ export const VERIFY_ENV_SHAPE = {
   CANVAS_DROP_VERIFY_MAX_TEXT_CHARS: positiveInt(VERIFY_MAX_TEXT_CHARS),
   CANVAS_DROP_VERIFY_MAX_SCREENSHOT_BYTES: positiveInt(VERIFY_MAX_SCREENSHOT_BYTES),
   CANVAS_DROP_VERIFY_CONCURRENCY: positiveInt(VERIFY_CONCURRENCY),
+  CANVAS_DROP_VERIFY_MAX_STEPS: positiveInt(VERIFY_MAX_STEPS),
+  CANVAS_DROP_VERIFY_STEP_TIMEOUT_MS: positiveInt(VERIFY_STEP_TIMEOUT_MS),
+  CANVAS_DROP_VERIFY_MAX_WAIT_MS: positiveInt(VERIFY_MAX_WAIT_MS),
+  CANVAS_DROP_VERIFY_STEPS_TIMEOUT_MS: positiveInt(VERIFY_STEPS_TIMEOUT_MS),
+  CANVAS_DROP_VERIFY_MAX_FILL_CHARS: positiveInt(VERIFY_MAX_FILL_CHARS),
+  CANVAS_DROP_VERIFY_MAX_READ_CHARS: positiveInt(VERIFY_MAX_READ_CHARS),
 };
 
 type VerifyRaw = z.output<z.ZodObject<typeof VERIFY_ENV_SHAPE>>;
@@ -129,6 +157,26 @@ export function checkVerifyEnv(
       });
     }
   }
+  // V2: the gestures fit inside the call, and one wait or one target inside the gestures.
+  if (r.CANVAS_DROP_VERIFY_STEPS_TIMEOUT_MS >= r.CANVAS_DROP_VERIFY_TIMEOUT_MS) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["CANVAS_DROP_VERIFY_STEPS_TIMEOUT_MS"],
+      message: "must be less than CANVAS_DROP_VERIFY_TIMEOUT_MS",
+    });
+  }
+  for (const key of [
+    "CANVAS_DROP_VERIFY_MAX_WAIT_MS",
+    "CANVAS_DROP_VERIFY_STEP_TIMEOUT_MS",
+  ] as const) {
+    if (r[key] > r.CANVAS_DROP_VERIFY_STEPS_TIMEOUT_MS) {
+      ctx.addIssue({
+        code: "custom",
+        path: [key],
+        message: "must not exceed CANVAS_DROP_VERIFY_STEPS_TIMEOUT_MS",
+      });
+    }
+  }
   // The verifier runs pages a model wrote, next to the database and the secrets.
   if (
     r.CANVAS_DROP_VERIFY === "on" &&
@@ -158,6 +206,12 @@ export function verifyConfigOf(r: VerifyRaw): VerifyConfig {
       maxTextChars: r.CANVAS_DROP_VERIFY_MAX_TEXT_CHARS,
       maxScreenshotBytes: r.CANVAS_DROP_VERIFY_MAX_SCREENSHOT_BYTES,
       concurrency: r.CANVAS_DROP_VERIFY_CONCURRENCY,
+      maxSteps: r.CANVAS_DROP_VERIFY_MAX_STEPS,
+      stepTimeoutMs: r.CANVAS_DROP_VERIFY_STEP_TIMEOUT_MS,
+      maxWaitMs: r.CANVAS_DROP_VERIFY_MAX_WAIT_MS,
+      stepsTimeoutMs: r.CANVAS_DROP_VERIFY_STEPS_TIMEOUT_MS,
+      maxFillChars: r.CANVAS_DROP_VERIFY_MAX_FILL_CHARS,
+      maxReadChars: r.CANVAS_DROP_VERIFY_MAX_READ_CHARS,
     },
     cdnHosts: "hosts" in cdn ? cdn.hosts : [],
   };

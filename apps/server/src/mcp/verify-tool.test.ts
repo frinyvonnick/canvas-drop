@@ -13,6 +13,7 @@ import {
   scenarioConfig,
 } from "../integration/scenario-harness.js";
 import { createVerifyRuntime, installVerifyRuntime } from "../verify/runtime.js";
+import { VERIFY_SCHEMA_MAX_FILL_CHARS, VERIFY_SCHEMA_MAX_STEPS } from "../verify/steps.js";
 import { fakeVerifyRuntime, type Scene } from "../verify/testing.js";
 import { checkToolInventory, TOOL_MIN_ROLE } from "./tool-roles.js";
 import { VERIFY_TOOL_NAME, verifyToolOutputSchema } from "./verify-tool.js";
@@ -103,7 +104,13 @@ describe.each(DIALECTS)("verify_canvas (fork VC1) [%s]", (dialect) => {
     const { tools } = await (await connect(owner.id)).listTools();
     const tool = tools.find((t) => t.name === VERIFY_TOOL_NAME);
     expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
-    expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(["id"]);
+    // V2: an id, and optional gestures; never an address nor a selector.
+    expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(["id", "steps"]);
+    expect(tool?.inputSchema.required).toEqual(["id"]);
+    expect(tool?.description).not.toMatch(/public pages only/i);
+    expect(tool?.description).toMatch(/steps/);
+    // V2 review m7: what a fill types may leave through the page.
+    expect(tool?.description).toMatch(/Never fill in a secret/);
     expect(tool?.description).toMatch(/untrusted/i);
     expect(tool?.description).toMatch(/blocked/);
     expect(TOOL_MIN_ROLE[VERIFY_TOOL_NAME]).toBe("editor");
@@ -351,6 +358,98 @@ describe.each(DIALECTS)("verify_canvas (fork VC1) [%s]", (dialect) => {
       expect(all).not.toContain("cdl1");
       expect(all).not.toContain("/.well-known/canvas-drop/embed");
     }
+  });
+});
+
+describe.each(DIALECTS)("verify_canvas gestures (fork V2) [%s]", (dialect) => {
+  let client: DbClient;
+  afterEach(async () => {
+    installVerifyRuntime(undefined);
+    await client?.close();
+  });
+
+  const callWith = (mcp: Client, id: string, steps: unknown): Promise<Result> =>
+    mcp.callTool({ name: VERIFY_TOOL_NAME, arguments: { id, steps } });
+
+  it("hands the gestures to the browser and returns their results", async () => {
+    client = await makeTestDb(dialect);
+    const runtime = installFake({ targets: ["text:Démarrer"], reads: ["05:00"] });
+    const { publish, owner, connect } = await setup(client);
+    const page = await publish("timer", "public_link");
+    const steps = [{ action: "click", target: { text: "Démarrer" } }, { action: "read" }];
+    const result = await callWith(await connect(owner.id), page.id, steps);
+    expect(result.isError).toBeFalsy();
+    expect(runtime.gestures).toEqual([steps]);
+    expect(result.structuredContent.steps).toEqual([
+      { action: "click", status: "ok" },
+      { action: "read", status: "ok", text: "05:00", untrusted: true },
+    ]);
+    expect(verifyToolOutputSchema.safeParse(result.structuredContent).success).toBe(true);
+  });
+
+  it("refuses, before opening the browser: a CSS selector, a key off the list, too many gestures, a wait too long, a fill too long", async () => {
+    client = await makeTestDb(dialect);
+    const runtime = installFake();
+    const { publish, owner, connect } = await setup(client);
+    const page = await publish("contract", "public_link");
+    const mcp = await connect(owner.id);
+    const limits = runtime.limits;
+    // V2 review m5: each refusal says where it comes from, the schema or a cap.
+    const bySchema = /Input validation error/;
+    const refused: Array<[string, unknown, RegExp]> = [
+      ["css selector as target", [{ action: "click", target: "#start" }], bySchema],
+      ["css selector field", [{ action: "click", target: { selector: "#start" } }], bySchema],
+      ["code", [{ action: "click", target: { text: "Go" }, script: "alert(1)" }], bySchema],
+      ["key off the list", [{ action: "press", key: "Control+A" }], bySchema],
+      ["unknown role", [{ action: "click", target: { role: "div", name: "Go" } }], bySchema],
+      [
+        "too many",
+        Array.from({ length: limits.maxSteps + 1 }, () => ({ action: "read" })),
+        /^STEPS_REFUSED: at most \d+ gestures/,
+      ],
+      [
+        "wait too long",
+        [{ action: "wait", ms: limits.maxWaitMs + 1 }],
+        /^STEPS_REFUSED: a wait is at most/,
+      ],
+      [
+        "fill too long",
+        [{ action: "fill", target: { text: "Nom" }, value: "x".repeat(limits.maxFillChars + 1) }],
+        /^STEPS_REFUSED: a fill value is at most/,
+      ],
+      // V2 review m4: the schema itself bounds the sizes, past any cap a variable may set.
+      [
+        "huge list",
+        Array.from({ length: VERIFY_SCHEMA_MAX_STEPS + 1 }, () => ({ action: "read" })),
+        bySchema,
+      ],
+      [
+        "huge value",
+        [
+          {
+            action: "fill",
+            target: { text: "Nom" },
+            value: "x".repeat(VERIFY_SCHEMA_MAX_FILL_CHARS + 1),
+          },
+        ],
+        bySchema,
+      ],
+    ];
+    for (const [why, steps, reason] of refused) {
+      const result = await callWith(mcp, page.id, steps);
+      expect(result.isError, why).toBe(true);
+      expect(text(result), why).toMatch(reason);
+    }
+    expect(runtime.opened).toEqual([]);
+  });
+
+  it("without steps, the answer has no steps field, as before V2", async () => {
+    client = await makeTestDb(dialect);
+    installFake();
+    const { publish, owner, connect } = await setup(client);
+    const page = await publish("plain", "public_link");
+    const result = await call(await connect(owner.id), page.id);
+    expect(result.structuredContent.steps).toBeUndefined();
   });
 });
 

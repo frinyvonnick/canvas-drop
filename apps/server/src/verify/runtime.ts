@@ -7,6 +7,7 @@ import {
 } from "@canvas-drop/shared";
 import { type AllowedHosts, allowedHostsFor, verifyLaunchArgs } from "./network-gate.js";
 import { runVerify, type VerifyBrowser, type VerifyRunResult } from "./run.js";
+import type { VerifyStep } from "./steps.js";
 
 /**
  * Fork (snotra) VC1: the process-wide verifier, set once at startup.
@@ -30,8 +31,11 @@ export interface VerifyRuntime {
   allowed: AllowedHosts;
   /** A verification slot, or null when VERIFY_CONCURRENCY are already running. */
   acquire(): (() => void) | null;
-  /** `entryUrl`: VC2, the entry link made for the caller, opened before the page. */
-  run(url: string, entryUrl?: string): Promise<VerifyRunResult>;
+  /**
+   * `entryUrl`: VC2, the entry link made for the caller, opened before the page.
+   * `steps`: V2, the gestures, already checked against the caps.
+   */
+  run(url: string, options?: { entryUrl?: string; steps?: VerifyStep[] }): Promise<VerifyRunResult>;
 }
 
 export function createVerifyRuntime(options: {
@@ -55,10 +59,11 @@ export function createVerifyRuntime(options: {
         running--;
       };
     },
-    run(url, entryUrl) {
+    run(url, { entryUrl, steps } = {}) {
       return runVerify({
         url,
         ...(entryUrl ? { entryUrl } : {}),
+        ...(steps?.length ? { steps } : {}),
         allowed,
         limits,
         launch: () => options.launch(verifyLaunchArgs(allowed)),

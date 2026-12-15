@@ -5,11 +5,13 @@ import type {
   VerifyConsoleMessage,
   VerifyContext,
   VerifyFrame,
+  VerifyLocator,
   VerifyPage,
   VerifyRequest,
   VerifyResponse,
 } from "./run.js";
 import { createVerifyRuntime, type VerifyRuntime } from "./runtime.js";
+import type { VerifyStep } from "./steps.js";
 
 /**
  * A scripted stand-in for Playwright, in the shape `runVerify` drives (the capture
@@ -34,7 +36,9 @@ export type SceneStep =
   | { dialog: true }
   | { popup: string }
   | { worker: string; method?: string }
-  | { navigate: string };
+  | { navigate: string }
+  /** The page starts a download of this address (V2 review m3). */
+  | { download: string };
 
 export interface Scene {
   /**
@@ -44,6 +48,25 @@ export interface Scene {
    * that status itself, no redirect. `null`: the entry navigation fails.
    */
   entryStatus?: number | null;
+  /** What a refused entry's own page does (VC2 review, m1 and m3): its requests. */
+  entrySteps?: SceneStep[];
+  /** The entry's 303 leads elsewhere than the page (VC2 review, m2): that address. */
+  entryLandsOn?: string;
+  /**
+   * V2 gestures. The targets the page shows, as `text:<text>` or `role:<role>:<name>`;
+   * any other target is absent. A target listed in `stuckTargets` is found but never
+   * takes a click. `onAction` plays steps after a gesture, keyed `<action> <target>`
+   * (`click text:Démarrer`), `press <key>` or `scroll <direction>`. `reads` are the
+   * successive texts a `read` sees (the last one repeats).
+   */
+  targets?: string[];
+  stuckTargets?: string[];
+  /** Found, but refuse the gesture at once, like a fill on a button (V2 review m1). */
+  refusingTargets?: string[];
+  /** The keyboard and the mouse wheel throw, like a closed page (V2 review m6). */
+  brokenInput?: boolean;
+  onAction?: Record<string, SceneStep[]>;
+  reads?: string[];
   /** Status of the page document; `null` makes navigation itself fail. */
   documentStatus?: number | null;
   title?: string;
@@ -68,16 +91,22 @@ export interface FakeTrace {
   popupsClosed: number;
   settleWaits: number[];
   screenshotQualities: number[];
+  /** V2: the gestures the page took, in order, the screenshots included as `screenshot`. */
+  actions: string[];
+  /** V2 review I2: how each target was narrowed, e.g. `text:Go filter(visible) first`. */
+  locatorChains: string[];
 }
 
 /** A verifier whose browser plays `scene`, recording the addresses it opened. */
 export function fakeVerifyRuntime(
   scene: Scene = {},
   env: Record<string, string> = {},
-): VerifyRuntime & { opened: string[]; entered: string[] } {
+): VerifyRuntime & { opened: string[]; entered: string[]; gestures: VerifyStep[][] } {
   const opened: string[] = [];
   /** Entry links the tool handed over (VC2); kept here only, like the tool's memory. */
   const entered: string[] = [];
+  /** The gestures each run received (V2). */
+  const gestures: VerifyStep[][] = [];
   const runtime = createVerifyRuntime({
     baseUrl: "https://canvases.example.com",
     verify: loadConfig({ CANVAS_DROP_VERIFY: "on", ...env }).verify,
@@ -87,10 +116,12 @@ export function fakeVerifyRuntime(
     ...runtime,
     opened,
     entered,
-    run: (url, entryUrl) => {
+    gestures,
+    run: (url, options = {}) => {
       opened.push(url);
-      if (entryUrl) entered.push(entryUrl);
-      return runtime.run(url, entryUrl);
+      if (options.entryUrl) entered.push(options.entryUrl);
+      if (options.steps) gestures.push(options.steps);
+      return runtime.run(url, options);
     },
   };
 }
@@ -156,6 +187,8 @@ export function fakeBrowser(scene: Scene): {
     popupsClosed: 0,
     settleWaits: [],
     screenshotQualities: [],
+    actions: [],
+    locatorChains: [],
   };
   const handlers = new Map<string, Handler[]>();
   const emit = (event: string, arg: unknown) => {
@@ -224,6 +257,42 @@ export function fakeBrowser(scene: Scene): {
   }
 
   let page: VerifyPage;
+  let currentUrl = "about:blank";
+  const reads = [...(scene.reads ?? [])];
+  /** A gesture target: present, stuck, or absent (its wait for it times out). */
+  function locator(key: string, chain = key): VerifyLocator {
+    const present = scene.targets?.includes(key) ?? false;
+    const stuck = scene.stuckTargets?.includes(key) ?? false;
+    const act = async (action: string, timeout: number) => {
+      if (stuck) {
+        await new Promise((resolve) => setTimeout(resolve, timeout));
+        throw Object.assign(new Error(`Timeout ${timeout}ms exceeded on ${key}`), {
+          name: "TimeoutError",
+        });
+      }
+      if (scene.refusingTargets?.includes(key)) {
+        throw new Error(`Error: ${key} is not an <input>, <textarea> or <select> element`);
+      }
+      trace.actions.push(`${action} ${key}`);
+      for (const step of scene.onAction?.[`${action} ${key}`] ?? []) await play(step);
+    };
+    return {
+      first: () => locator(key, `${chain} first`),
+      filter: () => locator(key, `${chain} filter(visible)`),
+      async waitFor(options) {
+        trace.locatorChains.push(chain);
+        if (!present && !stuck) {
+          await new Promise((resolve) => setTimeout(resolve, options.timeout));
+          throw new Error(`Timeout ${options.timeout}ms exceeded waiting for ${key}`);
+        }
+      },
+      click: (options) => act("click", options.timeout),
+      fill: (value, options) => act(`fill(${value})`, options.timeout),
+      async innerText() {
+        return "";
+      },
+    };
+  }
   const mainFrame: VerifyFrame = { page: () => page };
 
   async function play(step: SceneStep) {
@@ -293,6 +362,8 @@ export function fakeBrowser(scene: Scene): {
       await send(new FakeRequest(step.worker, step.method ?? "GET", false, null, 0));
     } else if ("navigate" in step) {
       await send(new FakeRequest(step.navigate, "GET", true, mainFrame, 0));
+    } else if ("download" in step) {
+      emit("download", { url: () => step.download });
     }
   }
 
@@ -301,6 +372,40 @@ export function fakeBrowser(scene: Scene): {
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
     mainFrame: () => mainFrame,
+    url: () => currentUrl,
+    getByText: (text) => locator(`text:${text}`),
+    getByRole: (role, options) => locator(`role:${role}:${options.name}`),
+    locator: () => ({
+      first() {
+        return this;
+      },
+      filter() {
+        return this;
+      },
+      async waitFor() {},
+      async click() {},
+      async fill() {},
+      async innerText() {
+        trace.actions.push("read");
+        const text = reads.length > 1 ? reads.shift() : reads[0];
+        return text ?? "";
+      },
+    }),
+    keyboard: {
+      async press(key) {
+        if (scene.brokenInput) throw new Error("Target page, context or browser has been closed");
+        trace.actions.push(`press ${key}`);
+        for (const step of scene.onAction?.[`press ${key}`] ?? []) await play(step);
+      },
+    },
+    mouse: {
+      async wheel(_x, y) {
+        if (scene.brokenInput) throw new Error("Target page, context or browser has been closed");
+        const direction = y > 0 ? "down" : "up";
+        trace.actions.push(`scroll ${direction}`);
+        for (const step of scene.onAction?.[`scroll ${direction}`] ?? []) await play(step);
+      },
+    },
     async goto(url) {
       if (scene.hangOnLoad) {
         for (const step of scene.steps ?? []) await play(step);
@@ -313,12 +418,13 @@ export function fakeBrowser(scene: Scene): {
         if (scene.entryStatus !== undefined) {
           const refused = response(document, scene.entryStatus);
           emit("response", refused);
+          for (const step of scene.entrySteps ?? []) await play(step);
           return refused;
         }
         // The entry route's 303: the same navigation goes on to the page's own address.
         emit("response", response(document, 303));
         document = new FakeRequest(
-          url.replace(/\.well-known\/canvas-drop\/embed.*$/, ""),
+          scene.entryLandsOn ?? url.replace(/\.well-known\/canvas-drop\/embed.*$/, ""),
           "GET",
           true,
           mainFrame,
@@ -326,6 +432,7 @@ export function fakeBrowser(scene: Scene): {
         );
         emit("request", document);
       }
+      currentUrl = document.url();
       if (scene.documentStatus === null) throw new Error(`net::ERR_CONNECTION_REFUSED at ${url}`);
       const status = scene.documentStatus ?? 200;
       const answer = response(document, status);
@@ -342,6 +449,7 @@ export function fakeBrowser(scene: Scene): {
     },
     async screenshot(options) {
       trace.screenshotQualities.push(options.quality);
+      trace.actions.push("screenshot");
       return screenshots.shift() ?? (await jpeg(1280, 800, options.quality));
     },
   };

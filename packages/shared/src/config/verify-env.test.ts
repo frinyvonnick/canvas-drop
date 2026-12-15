@@ -11,10 +11,16 @@ import {
   VERIFY_MAX_BYTES,
   VERIFY_MAX_CONSOLE_ERRORS,
   VERIFY_MAX_FAILED_REQUESTS,
+  VERIFY_MAX_FILL_CHARS,
+  VERIFY_MAX_READ_CHARS,
   VERIFY_MAX_REQUESTS,
   VERIFY_MAX_SCREENSHOT_BYTES,
+  VERIFY_MAX_STEPS,
   VERIFY_MAX_TEXT_CHARS,
+  VERIFY_MAX_WAIT_MS,
   VERIFY_SETTLE_MS,
+  VERIFY_STEP_TIMEOUT_MS,
+  VERIFY_STEPS_TIMEOUT_MS,
   VERIFY_TIMEOUT_MS,
 } from "./verify-env.js";
 
@@ -35,8 +41,38 @@ describe("verify settings in loadConfig", () => {
         maxTextChars: VERIFY_MAX_TEXT_CHARS,
         maxScreenshotBytes: VERIFY_MAX_SCREENSHOT_BYTES,
         concurrency: VERIFY_CONCURRENCY,
+        maxSteps: VERIFY_MAX_STEPS,
+        stepTimeoutMs: VERIFY_STEP_TIMEOUT_MS,
+        maxWaitMs: VERIFY_MAX_WAIT_MS,
+        stepsTimeoutMs: VERIFY_STEPS_TIMEOUT_MS,
+        maxFillChars: VERIFY_MAX_FILL_CHARS,
+        maxReadChars: VERIFY_MAX_READ_CHARS,
       },
     });
+  });
+
+  it("keep the gesture caps of V2: 20 gestures, 2 s to find a target, a 5 s wait, 10 s in all", () => {
+    expect([
+      VERIFY_MAX_STEPS,
+      VERIFY_STEP_TIMEOUT_MS,
+      VERIFY_MAX_WAIT_MS,
+      VERIFY_STEPS_TIMEOUT_MS,
+      VERIFY_MAX_FILL_CHARS,
+      VERIFY_MAX_READ_CHARS,
+    ]).toEqual([20, 2_000, 5_000, 10_000, 500, 2_000]);
+    // The gestures run inside the call's own deadline, with room for launch and load.
+    expect(VERIFY_STEPS_TIMEOUT_MS).toBeLessThan(VERIFY_TIMEOUT_MS);
+  });
+
+  it("refuse gesture caps that do not fit: all gestures past the call, a wait past all gestures", () => {
+    expect(() =>
+      loadConfig({
+        CANVAS_DROP_VERIFY_TIMEOUT_MS: "5000",
+        CANVAS_DROP_VERIFY_STEPS_TIMEOUT_MS: "5000",
+      }),
+    ).toThrow(ConfigError);
+    expect(() => loadConfig({ CANVAS_DROP_VERIFY_MAX_WAIT_MS: "11000" })).toThrow(ConfigError);
+    expect(() => loadConfig({ CANVAS_DROP_VERIFY_STEP_TIMEOUT_MS: "11000" })).toThrow(ConfigError);
   });
 
   it("keep the values of the spec", () => {
@@ -69,6 +105,12 @@ describe("verify settings in loadConfig", () => {
       CANVAS_DROP_VERIFY_MAX_TEXT_CHARS: "20",
       CANVAS_DROP_VERIFY_MAX_SCREENSHOT_BYTES: "2048",
       CANVAS_DROP_VERIFY_CONCURRENCY: "2",
+      CANVAS_DROP_VERIFY_MAX_STEPS: "3",
+      CANVAS_DROP_VERIFY_STEP_TIMEOUT_MS: "100",
+      CANVAS_DROP_VERIFY_MAX_WAIT_MS: "200",
+      CANVAS_DROP_VERIFY_STEPS_TIMEOUT_MS: "1000",
+      CANVAS_DROP_VERIFY_MAX_FILL_CHARS: "8",
+      CANVAS_DROP_VERIFY_MAX_READ_CHARS: "30",
     }).verify;
     expect(limits).toEqual({
       timeoutMs: 5000,
@@ -80,6 +122,12 @@ describe("verify settings in loadConfig", () => {
       maxTextChars: 20,
       maxScreenshotBytes: 2048,
       concurrency: 2,
+      maxSteps: 3,
+      stepTimeoutMs: 100,
+      maxWaitMs: 200,
+      stepsTimeoutMs: 1000,
+      maxFillChars: 8,
+      maxReadChars: 30,
     });
     expect(() => loadConfig({ CANVAS_DROP_VERIFY_MAX_REQUESTS: "0" })).toThrow(ConfigError);
     expect(() => loadConfig({ CANVAS_DROP_VERIFY_TIMEOUT_MS: "soon" })).toThrow(ConfigError);
