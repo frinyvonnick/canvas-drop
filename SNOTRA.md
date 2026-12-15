@@ -1,19 +1,14 @@
 # Branche `snotra` du fork canvas-drop
 
-Cette branche porte le patch de Snotra au-dessus de canvas-drop. Elle part de `87f8ec6c`, le
-commit amont construit en production le 14/12. Elle sert trois tranches de la spec
-`docs/reference/spec-canvas-panneau-librechat.md` du dépôt Snotra :
+Cette branche porte le patch de Snotra au-dessus de canvas-drop. Ce fichier dit comment il
+marche : contrats, variables, limites, tests, points de branchement. D'où la branche part, la
+liste de ses commits ajoutés et ce que chacun change, scénario par scénario, sont dans
+[`UPSTREAM.md`](UPSTREAM.md), seule liste des ajouts du fork.
 
-- **T1** : canvas-drop pose lui-même toute la politique des pages ;
-- **T2** : un lien d'intégration signé ouvre une page dans un cadre de LibreChat ;
-- **VC1** : l'outil `verify_canvas` ouvre une page publique dans Chromium et rend ce qu'un
-  visiteur y rencontre. Spec de référence : dépôt Snotra, branche `dev`, commit `8e68a388`,
-  section « L'outil `verify_canvas` ».
-
-VC1 a été écrit sur la branche `verify-canvas`, partie elle aussi de `87f8ec6c`, puis fusionné
-ici. VC2 (pages privées par le lien d'entrée) est écrit sur la branche `verify-private-page`,
-partie de `snotra` (`c7a867e`) : tranche V1 de la spec des agents spécialisés du dépôt Snotra
-(`docs/reference/spec-agents-specialises-librechat.md`, § « Les pages privées »).
+Le patch sert trois tranches de la spec `docs/reference/spec-canvas-panneau-librechat.md` du
+dépôt Snotra (T1 : la politique des pages ; T2 : le lien d'intégration ; VC1 : l'outil
+`verify_canvas`), puis VC2 et V2 de la spec des agents spécialisés
+(`docs/reference/spec-agents-specialises-librechat.md`).
 
 Le code neuf vit dans :
 
@@ -310,14 +305,25 @@ pnpm exec vitest run apps/server/src/embed apps/server/src/verify apps/server/sr
 CANVAS_DROP_TEST_SCREENSHOTS=1 pnpm exec vitest run apps/server/src/verify/run.integration.test.ts apps/server/src/verify/page-policy.integration.test.ts apps/server/src/verify/steps.integration.test.ts apps/server/src/mcp/verify-private.integration.test.ts
 ```
 
+Le contrôle de `UPSTREAM.md` et ses tests tournent au `pre-push` du fork
+([`.githooks/pre-push`](.githooks/pre-push), à brancher une fois par clone :
+`git config core.hooksPath .githooks`). Ses tests tournent aussi dans la suite racine
+(`scripts/*.test.mjs`) :
+
+```bash
+pnpm exec vitest run scripts/snotra-upstream.test.mjs
+node scripts/snotra-upstream.mjs   # vérifie HEAD
+```
+
 `apps/server/src/mcp/server.test.ts` installe un runtime de vérification factice pour tout le
 fichier : l'inventaire y est celui de `CANVAS_DROP_VERIFY=on`. La suite complète de l'amont se
 lance comme d'habitude (`pnpm test:sqlite`, `pnpm test:pg`).
 
 ## Les points de branchement dans les fichiers de l'amont
 
-Pour monter de version, rebaser `snotra` sur le nouveau commit amont. Chaque ligne ajoutée
-porte le commentaire `fork (snotra)`, `fork (snotra) VC1` ou `fork (snotra) VC2`.
+Pour monter de version, suivre la procédure de [`UPSTREAM.md`](UPSTREAM.md) : une fusion,
+jamais un rebase, pour garder les hash. Chaque ligne ajoutée porte le commentaire
+`fork (snotra)`, `fork (snotra) VC1` ou `fork (snotra) VC2`.
 
 | Fichier | T1 et T2 | VC1, VC2 |
 |---|---|---|

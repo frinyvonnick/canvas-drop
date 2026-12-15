@@ -1,0 +1,17 @@
+#!/bin/sh
+# Fork (snotra): UPSTREAM.md lists every commit the fork adds, each answered by a
+# QA scenario (scripts/snotra-upstream.mjs). Turned on once per clone:
+#   git config core.hooksPath .githooks
+
+# Git exports GIT_DIR and friends to hooks, and every child inherits them: the
+# control's tests create scratch repositories that would commit into this one.
+unset $(git rev-parse --local-env-vars)
+
+# The pushed refs come on stdin; read them before anything else can.
+refs=$(cat)
+
+# The control's own tests first: a broken control must not pass for a green one.
+node node_modules/vitest/vitest.mjs run scripts/snotra-upstream.test.mjs || exit 1
+
+# Then each pushed commit of the fork, read from git, not from the working tree.
+printf '%s\n' "$refs" | node scripts/snotra-upstream.mjs --pre-push || exit 1
