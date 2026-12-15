@@ -95,7 +95,13 @@ describe("pushedCommits", () => {
 describe("checkPush — real git", () => {
   let root;
   const git = (...args) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8", env: cleanGitEnv() }).trim();
+    // stderr piped too: git's merge messages stay out of the pre-push output.
+    execFileSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      env: cleanGitEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
   const commit = (file, text, message) => {
     writeFileSync(join(root, file), text);
     git("add", file);
