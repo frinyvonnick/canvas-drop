@@ -13,6 +13,7 @@ import {
   scenarioConfig,
 } from "../integration/scenario-harness.js";
 import { createVerifyRuntime, installVerifyRuntime } from "../verify/runtime.js";
+import { VERIFY_SCHEMA_MAX_FILL_CHARS, VERIFY_SCHEMA_MAX_STEPS } from "../verify/steps.js";
 import { fakeVerifyRuntime, type Scene } from "../verify/testing.js";
 import { checkToolInventory, TOOL_MIN_ROLE } from "./tool-roles.js";
 import { VERIFY_TOOL_NAME, verifyToolOutputSchema } from "./verify-tool.js";
@@ -108,6 +109,8 @@ describe.each(DIALECTS)("verify_canvas (fork VC1) [%s]", (dialect) => {
     expect(tool?.inputSchema.required).toEqual(["id"]);
     expect(tool?.description).not.toMatch(/public pages only/i);
     expect(tool?.description).toMatch(/steps/);
+    // V2 review m7: what a fill types may leave through the page.
+    expect(tool?.description).toMatch(/Never fill in a secret/);
     expect(tool?.description).toMatch(/untrusted/i);
     expect(tool?.description).toMatch(/blocked/);
     expect(TOOL_MIN_ROLE[VERIFY_TOOL_NAME]).toBe("editor");
@@ -391,24 +394,52 @@ describe.each(DIALECTS)("verify_canvas gestures (fork V2) [%s]", (dialect) => {
     const page = await publish("contract", "public_link");
     const mcp = await connect(owner.id);
     const limits = runtime.limits;
-    const refused: Array<[string, unknown]> = [
-      ["css selector as target", [{ action: "click", target: "#start" }]],
-      ["css selector field", [{ action: "click", target: { selector: "#start" } }]],
-      ["code", [{ action: "click", target: { text: "Go" }, script: "alert(1)" }]],
-      ["key off the list", [{ action: "press", key: "Control+A" }]],
-      ["unknown role", [{ action: "click", target: { role: "div", name: "Go" } }]],
-      ["too many", Array.from({ length: limits.maxSteps + 1 }, () => ({ action: "read" }))],
-      ["wait too long", [{ action: "wait", ms: limits.maxWaitMs + 1 }]],
+    // V2 review m5: each refusal says where it comes from, the schema or a cap.
+    const bySchema = /Input validation error/;
+    const refused: Array<[string, unknown, RegExp]> = [
+      ["css selector as target", [{ action: "click", target: "#start" }], bySchema],
+      ["css selector field", [{ action: "click", target: { selector: "#start" } }], bySchema],
+      ["code", [{ action: "click", target: { text: "Go" }, script: "alert(1)" }], bySchema],
+      ["key off the list", [{ action: "press", key: "Control+A" }], bySchema],
+      ["unknown role", [{ action: "click", target: { role: "div", name: "Go" } }], bySchema],
+      [
+        "too many",
+        Array.from({ length: limits.maxSteps + 1 }, () => ({ action: "read" })),
+        /^STEPS_REFUSED: at most \d+ gestures/,
+      ],
+      [
+        "wait too long",
+        [{ action: "wait", ms: limits.maxWaitMs + 1 }],
+        /^STEPS_REFUSED: a wait is at most/,
+      ],
       [
         "fill too long",
         [{ action: "fill", target: { text: "Nom" }, value: "x".repeat(limits.maxFillChars + 1) }],
+        /^STEPS_REFUSED: a fill value is at most/,
+      ],
+      // V2 review m4: the schema itself bounds the sizes, past any cap a variable may set.
+      [
+        "huge list",
+        Array.from({ length: VERIFY_SCHEMA_MAX_STEPS + 1 }, () => ({ action: "read" })),
+        bySchema,
+      ],
+      [
+        "huge value",
+        [
+          {
+            action: "fill",
+            target: { text: "Nom" },
+            value: "x".repeat(VERIFY_SCHEMA_MAX_FILL_CHARS + 1),
+          },
+        ],
+        bySchema,
       ],
     ];
-    for (const [why, steps] of refused) {
+    for (const [why, steps, reason] of refused) {
       const result = await callWith(mcp, page.id, steps);
       expect(result.isError, why).toBe(true);
+      expect(text(result), why).toMatch(reason);
     }
-    expect(text(await callWith(mcp, page.id, refused[5]?.[1]))).toMatch(/^STEPS_REFUSED:/);
     expect(runtime.opened).toEqual([]);
   });
 

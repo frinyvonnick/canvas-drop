@@ -14,7 +14,14 @@ import { EGRESS_BLACKHOLE_HOST } from "../screenshots/capture-network.js";
  * ({@link classifyRequest}, driven from `run.ts`).
  */
 
-export type BlockReason = "other_host" | "write" | "websocket" | "navigation" | "budget";
+export type BlockReason =
+  | "other_host"
+  | "write"
+  | "websocket"
+  | "navigation"
+  | "budget"
+  // Fork (snotra) V2: a download the page started, refused by the browser context.
+  | "download";
 
 export interface AllowedHosts {
   /** `https:` in production, `http:` for a local trial. */

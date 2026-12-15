@@ -36,7 +36,9 @@ export type SceneStep =
   | { dialog: true }
   | { popup: string }
   | { worker: string; method?: string }
-  | { navigate: string };
+  | { navigate: string }
+  /** The page starts a download of this address (V2 review m3). */
+  | { download: string };
 
 export interface Scene {
   /**
@@ -59,6 +61,10 @@ export interface Scene {
    */
   targets?: string[];
   stuckTargets?: string[];
+  /** Found, but refuse the gesture at once, like a fill on a button (V2 review m1). */
+  refusingTargets?: string[];
+  /** The keyboard and the mouse wheel throw, like a closed page (V2 review m6). */
+  brokenInput?: boolean;
   onAction?: Record<string, SceneStep[]>;
   reads?: string[];
   /** Status of the page document; `null` makes navigation itself fail. */
@@ -87,6 +93,8 @@ export interface FakeTrace {
   screenshotQualities: number[];
   /** V2: the gestures the page took, in order, the screenshots included as `screenshot`. */
   actions: string[];
+  /** V2 review I2: how each target was narrowed, e.g. `text:Go filter(visible) first`. */
+  locatorChains: string[];
 }
 
 /** A verifier whose browser plays `scene`, recording the addresses it opened. */
@@ -180,6 +188,7 @@ export function fakeBrowser(scene: Scene): {
     settleWaits: [],
     screenshotQualities: [],
     actions: [],
+    locatorChains: [],
   };
   const handlers = new Map<string, Handler[]>();
   const emit = (event: string, arg: unknown) => {
@@ -251,22 +260,27 @@ export function fakeBrowser(scene: Scene): {
   let currentUrl = "about:blank";
   const reads = [...(scene.reads ?? [])];
   /** A gesture target: present, stuck, or absent (its wait for it times out). */
-  function locator(key: string): VerifyLocator {
+  function locator(key: string, chain = key): VerifyLocator {
     const present = scene.targets?.includes(key) ?? false;
     const stuck = scene.stuckTargets?.includes(key) ?? false;
     const act = async (action: string, timeout: number) => {
       if (stuck) {
         await new Promise((resolve) => setTimeout(resolve, timeout));
-        throw new Error(`Timeout ${timeout}ms exceeded on ${key}`);
+        throw Object.assign(new Error(`Timeout ${timeout}ms exceeded on ${key}`), {
+          name: "TimeoutError",
+        });
+      }
+      if (scene.refusingTargets?.includes(key)) {
+        throw new Error(`Error: ${key} is not an <input>, <textarea> or <select> element`);
       }
       trace.actions.push(`${action} ${key}`);
       for (const step of scene.onAction?.[`${action} ${key}`] ?? []) await play(step);
     };
     return {
-      first() {
-        return this;
-      },
+      first: () => locator(key, `${chain} first`),
+      filter: () => locator(key, `${chain} filter(visible)`),
       async waitFor(options) {
+        trace.locatorChains.push(chain);
         if (!present && !stuck) {
           await new Promise((resolve) => setTimeout(resolve, options.timeout));
           throw new Error(`Timeout ${options.timeout}ms exceeded waiting for ${key}`);
@@ -348,6 +362,8 @@ export function fakeBrowser(scene: Scene): {
       await send(new FakeRequest(step.worker, step.method ?? "GET", false, null, 0));
     } else if ("navigate" in step) {
       await send(new FakeRequest(step.navigate, "GET", true, mainFrame, 0));
+    } else if ("download" in step) {
+      emit("download", { url: () => step.download });
     }
   }
 
@@ -363,6 +379,9 @@ export function fakeBrowser(scene: Scene): {
       first() {
         return this;
       },
+      filter() {
+        return this;
+      },
       async waitFor() {},
       async click() {},
       async fill() {},
@@ -374,12 +393,14 @@ export function fakeBrowser(scene: Scene): {
     }),
     keyboard: {
       async press(key) {
+        if (scene.brokenInput) throw new Error("Target page, context or browser has been closed");
         trace.actions.push(`press ${key}`);
         for (const step of scene.onAction?.[`press ${key}`] ?? []) await play(step);
       },
     },
     mouse: {
       async wheel(_x, y) {
+        if (scene.brokenInput) throw new Error("Target page, context or browser has been closed");
         const direction = y > 0 ? "down" : "up";
         trace.actions.push(`scroll ${direction}`);
         for (const step of scene.onAction?.[`scroll ${direction}`] ?? []) await play(step);

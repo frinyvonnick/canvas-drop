@@ -16,7 +16,8 @@ import type { VerifyStep, VerifyStepResult, VerifyStepTarget } from "./steps.js"
  * A browser is launched for the call and closed after it (no idle Chromium on the
  * VPS). Every request of the browser context (page, frames, workers, popups) passes
  * the gate of `network-gate.ts`, plus two rules of its own: the main frame may not
- * leave the page's origin once the page is reached (`navigation`), and a popup's
+ * leave the page's address once the page is reached (`navigation`: its origin, and in
+ * path mode its path; V2), and a popup's
  * requests are cut the same way. A write the gate cuts is answered with an empty 204,
  * as if it had worked: the page goes on as a visitor's would, and nothing is written.
  * Any other cut request is aborted. WebSockets, dialogs, downloads and service workers
@@ -97,6 +98,7 @@ export interface VerifyConsoleMessage {
 /** V2: an element a gesture aims at, found by text or by role and name. */
 export interface VerifyLocator {
   first(): VerifyLocator;
+  filter(options: { visible: true }): VerifyLocator;
   waitFor(options: { state: "visible"; timeout: number }): Promise<void>;
   click(options: { timeout: number }): Promise<void>;
   fill(value: string, options: { timeout: number }): Promise<void>;
@@ -117,6 +119,7 @@ export interface VerifyPage {
   on(event: "requestfinished", handler: (request: VerifyRequest) => void): void;
   on(event: "request", handler: (request: VerifyRequest) => void): void;
   on(event: "dialog", handler: (dialog: { dismiss(): Promise<void> }) => void): void;
+  on(event: "download", handler: (download: { url(): string }) => void): void;
   mainFrame(): VerifyFrame;
   goto(
     url: string,
@@ -309,7 +312,21 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   let entryFailed = false;
   /** The document answered: from then on the main frame keeps the page's origin. */
   let reached = false;
-  const pageOrigin = URL.parse(input.url)?.origin ?? "";
+  const pageAddress = URL.parse(input.url);
+  /** V2 review I1: in path mode every page shares the origin; the path tells them apart. */
+  const insidePage = (address: string) => {
+    const target = URL.parse(address);
+    return (
+      !!target &&
+      !!pageAddress &&
+      target.origin === pageAddress.origin &&
+      target.pathname.startsWith(pageAddress.pathname)
+    );
+  };
+  /** Main-frame navigations cut once the page is reached: a gesture reads it (V2). */
+  let navigationsCut = 0;
+  /** Requests answered 204 so the page stays where it is (V2). */
+  const stays = new WeakSet<VerifyRequest>();
   let title = "";
   let shot:
     | { image: Uint8Array; width: number; height: number }
@@ -332,6 +349,10 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
     // Any later page is a popup opened by the canvas: closed at once.
     context.on("page", (popup) => {
       if ((popup as unknown) !== page) void popup.close().catch(() => {});
+    });
+    // V2 review m3: the context refuses downloads; the report says one was tried.
+    page.on("download", (download) => {
+      if (observing) seen.block(hostOf(download.url()), "download");
     });
     page.on("dialog", (dialog) => {
       void dialog.dismiss().catch(() => {});
@@ -418,8 +439,9 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
         reached &&
         request.isNavigationRequest() &&
         frame === page.mainFrame() &&
-        URL.parse(request.url())?.origin !== pageOrigin
+        !insidePage(request.url())
       ) {
+        stays.add(request);
         return { allow: false, reason: "navigation", host };
       }
       // The entry (VC2) is not the page's: it counts in a budget of its own.
@@ -435,6 +457,11 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       if (decision.allow) return route.continue().catch(() => {});
       cut.add(request);
       if (observing) seen.block(decision.host, decision.reason);
+      // V2: a 204 to the page's own navigation leaves it in place, not on an error page.
+      if (stays.has(request)) {
+        navigationsCut++;
+        return route.fulfill({ status: VERIFY_WRITE_ANSWER_STATUS }).catch(() => {});
+      }
       if (decision.reason === "write") {
         return writeAnswerHeaders(request)
           .then((headers) => route.fulfill({ status: VERIFY_WRITE_ANSWER_STATUS, headers }))
@@ -460,11 +487,19 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
     }
     entryFailed = !observing;
     // An entry that led elsewhere: nothing of that other page is shown.
-    offPage = entryFailed && !!input.entryUrl && !sameDocument(page.url(), input.entryUrl);
+    // V2 review I3: only a web page other than the entry and the page is « elsewhere »;
+    // an unreachable entry leaves `about:blank` or an error page, captured as such.
+    const landed = page.url();
+    offPage =
+      entryFailed &&
+      !!input.entryUrl &&
+      /^https?:/.test(landed) &&
+      !sameDocument(landed, input.entryUrl) &&
+      !sameDocument(landed, input.url);
     if (offPage) return;
     if (loaded) await page.waitForTimeout(limits.settleMs);
     if (loaded && input.steps?.length) {
-      await playSteps(page, input.steps, stepResults, limits, remaining);
+      await playSteps(page, input.steps, stepResults, limits, remaining, () => navigationsCut);
     }
     title = await page.title().catch(() => "");
     shot = await capture(page, limits, remaining);
@@ -559,7 +594,9 @@ function locate(page: VerifyPage, target: VerifyStepTarget): VerifyLocator {
     "text" in target
       ? page.getByText(target.text)
       : page.getByRole(target.role, { name: target.name })
-  ).first();
+  )
+    .filter({ visible: true })
+    .first();
 }
 
 /**
@@ -574,6 +611,7 @@ async function playSteps(
   results: VerifyStepResult[],
   limits: VerifyLimits,
   callLeft: () => number,
+  navigationsCut: () => number,
 ): Promise<void> {
   const deadline = performance.now() + limits.stepsTimeoutMs;
   const left = () => Math.min(Math.floor(deadline - performance.now()), callLeft());
@@ -582,8 +620,10 @@ async function playSteps(
     if (!result) return;
     result.status = "timed_out";
     if (left() <= 0) return;
+    const cutBefore = navigationsCut();
     const outcome = await playStep(page, step, limits, left);
     result.status = outcome.status;
+    if (navigationsCut() > cutBefore) result.navigationBlocked = true;
     if (outcome.text !== undefined) {
       result.text = outcome.text;
       result.untrusted = true;
@@ -613,13 +653,20 @@ async function playStep(
         if (step.action === "click") await element.click({ timeout: budget() });
         else await element.fill(step.value, { timeout: budget() });
         return { status: "ok" };
-      } catch {
-        return timedOut;
+      } catch (error) {
+        // V2 review m1: an element that refuses the gesture (a fill on a button) is not
+        // the target asked for; only a wait that ran out is `timed_out`.
+        return error instanceof Error && error.name === "TimeoutError"
+          ? timedOut
+          : { status: "target_not_found" };
       }
     }
     case "press":
       return (await within(
-        page.keyboard.press(step.key).then(() => true),
+        page.keyboard.press(step.key).then(
+          () => true,
+          () => false,
+        ),
         budget(),
         false,
       ))
@@ -628,7 +675,10 @@ async function playStep(
     case "scroll": {
       const delta = step.direction === "down" ? VERIFY_VIEWPORT.height : -VERIFY_VIEWPORT.height;
       return (await within(
-        page.mouse.wheel(0, delta).then(() => true),
+        page.mouse.wheel(0, delta).then(
+          () => true,
+          () => false,
+        ),
         budget(),
         false,
       ))

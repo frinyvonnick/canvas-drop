@@ -160,14 +160,26 @@ chargement et l'attente `SETTLE_MS`, avant la capture :
 
 Une cible vaut `{ "text": "…" }` (texte visible) ou `{ "role": "button", "name": "…" }` (rôle
 et nom accessibles, rôle pris dans une liste fermée), jamais un sélecteur CSS ni du code ;
-la première cible visible est prise. Chaque geste rend `ok`, `target_not_found` (cible
-absente au bout de `STEP_TIMEOUT_MS`), `timed_out` (cible présente qui ne réagit pas, ou temps
-des gestes épuisé) ou `skipped` ; après un geste qui n'est pas `ok`, les suivants sont
+la première cible visible est prise (un double caché placé avant ne compte pas). Chaque geste
+rend `ok`, `target_not_found` (cible absente au bout de `STEP_TIMEOUT_MS`, ou élément qui
+refuse le geste, comme un `fill` sur un bouton), `timed_out` (cible présente qui ne réagit pas
+à temps, clavier ou molette en échec, ou temps des gestes épuisé) ou `skipped` ; après un geste qui n'est pas `ok`, les suivants sont
 `skipped`, et le rapport revient quand même. Une page qui ne charge pas ne joue aucun geste.
 Le texte d'un `read` est coupé à `MAX_READ_CHARS`, nettoyé comme les autres textes de la page
 (`scrubText`) et marqué `untrusted: true`. La garde des écritures et la coupure des
 navigations hors de la page valent pendant les gestes : un clic qui fait écrire la page est
-répondu `204` et compté dans `blocked`, la page croit avoir enregistré, rien ne l'est.
+répondu `204` et compté dans `blocked`, la page croit avoir enregistré, rien ne l'est. Un
+geste qui fait quitter l'adresse de la page (autre origine, ou en mode `path` un chemin hors
+de `/c/<slug>/` : autre page, tableau de bord) est coupé par une réponse `204` au cadre
+principal : la page reste en place, le geste porte `navigationBlocked: true`, `blocked`
+compte une `navigation`. Un téléchargement est refusé par le navigateur et compté dans
+`blocked`, raison `download`. La description de l'outil demande de ne jamais remplir un
+secret : la page peut renvoyer ce qui est tapé vers un hôte qu'elle a le droit de lire.
+
+Le schéma d'entrée borne lui-même la liste à 100 gestes et une `value` à 10 000 caractères
+(`VERIFY_SCHEMA_MAX_STEPS`, `VERIFY_SCHEMA_MAX_FILL_CHARS`), au-delà de tout plafond réglable :
+un appel énorme est refusé à la lecture. Un plafond réglé plus haut que ces bornes ne sert à
+rien.
 
 ### Le navigateur
 
@@ -181,8 +193,10 @@ répondu `204` et compté dans `blocked`, la page croit avoir enregistré, rien 
   jeton a quitté l'adresse. Une navigation qui n'atteint pas la page (entrée refusée,
   réseau, autre adresse) rend `load_failed` avec `loadError: EMBED_ENTRY_FAILED` et le
   statut HTTP, jamais le message de Playwright ; une page qui répond autre chose que 200
-  après une entrée réussie rend `PAGE_LOAD_FAILED`. Une entrée qui mène ailleurs que la page
-  ne rend ni titre ni capture (`screenshotError: OFF_PAGE`). Le lien ne sort ni dans la réponse, ni
+  après une entrée réussie rend `PAGE_LOAD_FAILED`. Une entrée qui mène à une autre page web
+  que la page ne rend ni titre ni capture (`screenshotError: OFF_PAGE`) ; une entrée
+  injoignable (connexion refusée, délai) reste `load_failed` avec la capture de ce qui
+  s'affiche. Le lien ne sort ni dans la réponse, ni
   dans le journal d'audit (seul `embed_session_start` de l'entrée s'y ajoute). Le journal
   du serveur écrit le chemin `/.well-known/canvas-drop/embed`, comme toute requête, jamais
   sa requête ni le jeton (test en vrai Chromium). La garde des écritures tient aussi avec
@@ -248,7 +262,10 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
 - **V2 : `/sdk/v1.js` ne se charge pas dans une page privée ouverte par le lien d'entrée**,
   en mode `path` : le paquet est derrière la connexion du tableau de bord, que la session de
   cadre ne remplace pas (mesuré : 401). Le test « Suivi » écrit donc comme `kv.set` du SDK,
-  par un `fetch` direct. Le mode `subdomain` n'est pas essayé.
+  par un `fetch` direct, alors que la spec dit « par le SDK » : c'est une limite du mode
+  `path`, laissée en l'état. En mode `subdomain`, la relecture a mesuré par en-têtes que le
+  cookie de cadre ouvre `/sdk/v1.js` ; ce n'est pas vérifié dans un vrai navigateur en
+  `https`, à constater à la mise en service.
 - **VC2 n'est prouvé qu'en mode `path` sur `http://localhost`.** Chromium y accepte le cookie
   `__Secure-` partitionné. Le mode `subdomain` (cookie posé sur `.<hôte de base>`) en `https`
   n'est pas essayé hors de la prod.
@@ -274,7 +291,7 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
 pnpm install
 pnpm exec vitest run apps/server/src/embed apps/server/src/verify apps/server/src/mcp packages/shared
 # Vrai Chromium, à la demande :
-CANVAS_DROP_TEST_SCREENSHOTS=1 pnpm exec vitest run apps/server/src/verify/run.integration.test.ts apps/server/src/verify/page-policy.integration.test.ts apps/server/src/mcp/verify-private.integration.test.ts
+CANVAS_DROP_TEST_SCREENSHOTS=1 pnpm exec vitest run apps/server/src/verify/run.integration.test.ts apps/server/src/verify/page-policy.integration.test.ts apps/server/src/verify/steps.integration.test.ts apps/server/src/mcp/verify-private.integration.test.ts
 ```
 
 `apps/server/src/mcp/server.test.ts` installe un runtime de vérification factice pour tout le

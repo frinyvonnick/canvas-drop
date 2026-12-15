@@ -23,6 +23,7 @@ export const blockReasonSchema = z.enum([
   "websocket",
   "navigation",
   "budget",
+  "download",
 ]);
 
 export const verifyReportSchema = z.object({

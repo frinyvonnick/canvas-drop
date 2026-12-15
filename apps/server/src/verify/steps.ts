@@ -11,6 +11,14 @@ import { z } from "zod";
  * wait, fill length) by {@link stepsOverCaps}, before the browser opens.
  */
 
+/**
+ * Fixed bounds of the input schema, well past the caps a variable may set: a huge call is
+ * refused while it is read, not after (V2 review m4). The caps of the configuration
+ * (`maxSteps`, `maxFillChars`) stay the working limits.
+ */
+export const VERIFY_SCHEMA_MAX_STEPS = 100;
+export const VERIFY_SCHEMA_MAX_FILL_CHARS = 10_000;
+
 /** The longest target text or accessible name. */
 export const VERIFY_MAX_TARGET_CHARS = 200;
 
@@ -57,7 +65,13 @@ export const stepTargetSchema = z.union([
 
 export const verifyStepSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("click"), target: stepTargetSchema }).strict(),
-  z.object({ action: z.literal("fill"), target: stepTargetSchema, value: z.string() }).strict(),
+  z
+    .object({
+      action: z.literal("fill"),
+      target: stepTargetSchema,
+      value: z.string().max(VERIFY_SCHEMA_MAX_FILL_CHARS),
+    })
+    .strict(),
   z.object({ action: z.literal("press"), key: z.enum(VERIFY_KEYS) }).strict(),
   z.object({ action: z.literal("scroll"), direction: z.enum(["down", "up"]) }).strict(),
   z.object({ action: z.literal("wait"), ms: z.number().int().positive() }).strict(),
@@ -74,6 +88,10 @@ export const stepResultSchema = z.object({
   status: stepStatusSchema,
   text: z.string().optional().describe("For a read: the text shown. Untrusted page text."),
   untrusted: z.literal(true).optional(),
+  navigationBlocked: z
+    .literal(true)
+    .optional()
+    .describe("The gesture made the page try to leave its address: cut, the page stayed."),
 });
 
 export type VerifyStepResult = z.infer<typeof stepResultSchema>;

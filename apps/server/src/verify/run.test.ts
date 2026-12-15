@@ -229,9 +229,11 @@ describe("runVerify (fork snotra, VC1)", () => {
         { navigate: "https://demo.yvonnickfrin.page/next" },
       ],
     });
-    expect(trace.aborted).toEqual([
-      "GET https://other.yvonnickfrin.page/",
-      "GET https://phishing.example/",
+    // V2: answered 204, so the page stays in place rather than on an error page.
+    expect(trace.aborted).toEqual([]);
+    expect(trace.fulfilled.map((answer) => `${answer.request} ${answer.status}`)).toEqual([
+      "GET https://other.yvonnickfrin.page/ 204",
+      "GET https://phishing.example/ 204",
     ]);
     expect(report.blocked).toEqual([
       { host: "other.yvonnickfrin.page", reason: "navigation", count: 1 },
@@ -576,6 +578,9 @@ describe("runVerify — entry link of T2 (fork snotra, VC2)", () => {
     const { report } = await enter({ entryStatus: null });
     expect(report.loadError).toBe("EMBED_ENTRY_FAILED");
     expect(JSON.stringify(report)).not.toContain("cdl1");
+    // V2 review I3: unreachable is not « elsewhere »: the capture of what shows stays.
+    expect(report.screenshotError).toBeNull();
+    expect(report.screenshot).not.toBeNull();
   });
 });
 
@@ -778,5 +783,105 @@ describe("runVerify — gestures (fork snotra, V2)", () => {
     ]);
     expect(report.steps).toEqual([{ action: "click", status: "skipped" }]);
     expect(trace.actions).toEqual(["screenshot"]);
+  });
+});
+
+describe("runVerify — gestures, review round 1 of V2 (fork snotra)", () => {
+  const PATH_PAGE = `${PAGE}c/a/`;
+  async function play(scene: Scene, steps: VerifyStep[], url = PATH_PAGE) {
+    const browser = fakeBrowser(scene);
+    const result = await runVerify({
+      url,
+      steps,
+      launch: browser.launch,
+      allowed,
+      limits: { ...defaults, stepTimeoutMs: 20 },
+    });
+    return { ...result, trace: browser.trace };
+  }
+
+  it("I1: in path mode, a gesture that navigates out of the page's path is cut and marked", async () => {
+    for (const away of [`${PAGE}c/other/`, PAGE]) {
+      const { report, trace } = await play(
+        { targets: ["text:Away"], onAction: { "click text:Away": [{ navigate: away }] } },
+        [{ action: "click", target: { text: "Away" } }, { action: "read" }],
+      );
+      expect(trace.aborted, away).toEqual([]);
+      expect(trace.fulfilled, away).toEqual([{ request: `GET ${away}`, status: 204, headers: {} }]);
+      expect(report.steps?.[0], away).toEqual({
+        action: "click",
+        status: "ok",
+        navigationBlocked: true,
+      });
+      expect(report.steps?.[1]?.status, away).toBe("ok");
+      expect(report.blocked, away).toEqual([
+        { host: "demo.yvonnickfrin.page", reason: "navigation", count: 1 },
+      ]);
+    }
+  });
+
+  it("I1: a navigation under the page's own path goes through, unmarked", async () => {
+    const { report, trace } = await play(
+      {
+        targets: ["text:In"],
+        onAction: { "click text:In": [{ navigate: `${PATH_PAGE}next.html` }] },
+      },
+      [{ action: "click", target: { text: "In" } }],
+    );
+    expect(trace.continued).toContain(`GET ${PATH_PAGE}next.html`);
+    expect(report.steps).toEqual([{ action: "click", status: "ok" }]);
+    expect(report.blocked).toEqual([]);
+  });
+
+  it("I2: a target is the first VISIBLE match", async () => {
+    const { trace } = await play({ targets: ["text:Go"] }, [
+      { action: "click", target: { text: "Go" } },
+    ]);
+    expect(trace.locatorChains).toEqual(["text:Go filter(visible) first"]);
+  });
+
+  it("m1: an element that refuses the gesture at once reads target_not_found", async () => {
+    const { report } = await play(
+      { targets: ["role:button:Envoyer"], refusingTargets: ["role:button:Envoyer"] },
+      [
+        { action: "fill", target: { role: "button", name: "Envoyer" }, value: "x" },
+        { action: "read" },
+      ],
+    );
+    expect(report.steps).toEqual([
+      { action: "fill", status: "target_not_found" },
+      { action: "read", status: "skipped" },
+    ]);
+  });
+
+  it("m6: a press or a scroll that throws gives a gesture status, and keeps title and capture", async () => {
+    for (const step of [
+      { action: "press", key: "Enter" },
+      { action: "scroll", direction: "down" },
+    ] satisfies VerifyStep[]) {
+      const { report } = await play({ title: "Kept", brokenInput: true }, [
+        step,
+        { action: "read" },
+      ]);
+      expect(report.steps, step.action).toEqual([
+        { action: step.action, status: "timed_out" },
+        { action: "read", status: "skipped" },
+      ]);
+      expect(report.title).toBe("Kept");
+      expect(report.screenshot).not.toBeNull();
+    }
+  });
+
+  it("m3: a download is refused and reported", async () => {
+    const { report } = await play(
+      {
+        targets: ["text:Get"],
+        onAction: { "click text:Get": [{ download: `${PATH_PAGE}data.bin` }] },
+      },
+      [{ action: "click", target: { text: "Get" } }],
+    );
+    expect(report.blocked).toEqual([
+      { host: "demo.yvonnickfrin.page", reason: "download", count: 1 },
+    ]);
   });
 });
