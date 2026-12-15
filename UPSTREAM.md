@@ -7,11 +7,14 @@ changement est dans son message de commit ; le fonctionnement (contrats, variabl
 points de branchement) est dans [`SNOTRA.md`](SNOTRA.md). Ce fichier ne les répète pas.
 
 Un contrôle le tient à jour : `node scripts/snotra-upstream.mjs`, lancé avec ses tests par le
-`pre-push` du fork ([`.githooks/pre-push`](.githooks/pre-push), à brancher une fois par
-clone : `git config core.hooksPath .githooks`). Pour chaque commit poussé du fork, il lit ce
-fichier dans ce commit et refuse : un commit ajouté absent de la liste ou de toute ligne
-« Commit : » de la QA, une ligne qui cite un commit qui n'est pas un ajout, un fichier absent
-ou illisible, une base qui n'est pas un commit de `origin/main`, zéro commit ajouté.
+`pre-push` du fork ([`.githooks/pre-push`](.githooks/pre-push)), que `pnpm install` branche
+seul (script `prepare`). Pour chaque commit poussé du fork, il lit ce fichier dans ce commit
+et refuse : un commit ajouté absent de la liste ou de toute ligne « Commit : » de la QA, une
+ligne qui cite un commit qui n'est pas un ajout, un fichier absent ou illisible, une base
+prise dans le fork, qui n'est pas un ancêtre du commit poussé ou pas un commit de
+`origin/main`, zéro commit ajouté, une fusion qui change un fichier sans conflit. Il refuse
+aussi un push vers `snotra` sans le premier commit du fork (un rebase), et un commit du fork
+poussé vers `main`.
 
 ## 1. D'où on est parti
 
@@ -38,7 +41,8 @@ La branche `main` du fork suit celle de l'origine : c'est elle que le contrôle 
    rebase : les commits ajoutés gardent leur hash, et la liste comme la QA restent justes.
 4. La fusion ne fait que résoudre les conflits. Toute adaptation d'un ajout à la nouvelle
    version va dans son propre commit, après la fusion, listé ici avec son scénario ; rien
-   dans la fusion, que le contrôle ne lit pas.
+   dans la fusion. Le contrôle refuse une fusion qui change un fichier où elle n'avait pas
+   de conflit (`git show --remerge-diff`).
 5. Dans ce fichier, changer « Commit de base » (et sa phrase de relevé), dans un commit qui
    ne touche que `UPSTREAM.md`.
 6. Lancer `node scripts/snotra-upstream.mjs`, puis les tests cités par la QA. Fusionner dans
@@ -92,6 +96,9 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `b1a0144` fix(verify): keep gestures on the page and report what they tried (V2 review)
 - `5208643` fix(verify): mark a gesture that leaves the page without a request (V2 review)
 - `a5d09cd` feat(snotra): refuse a push whose UPSTREAM.md misses an added commit
+- `09db7c3` fix(verify): cut a gesture to a sign-in page a page host redirects (V2 review)
+- `80789b0` fix(snotra): check every push to snotra, the base and the merges (review)
+- `bc4ae71` feat(snotra): turn the fork's pre-push hook on at pnpm install
 
 ## 3. QA
 
@@ -162,7 +169,7 @@ Commit : `7a1f1f0` — Test : [`apps/server/src/embed/embed-app.test.ts`](apps/s
 
 - Étant donné un lien déjà servi, expiré, fait pour une autre page que celle de l'hôte, ou fait pour un compte bloqué
 - Quand le cadre l'ouvre
-- Alors il reçoit la même page courte en `401`, sans cookie
+- Alors il reçoit un `401` ; sans cookie pour un lien rejoué, expiré ou fait pour une autre page ; un lien expiré reçoit la même page qu'un lien falsifié
 
 Commit : `7a1f1f0` — Test : [`apps/server/src/embed/embed-app.test.ts`](apps/server/src/embed/embed-app.test.ts) (« refuses a replayed link with a short 401 and no cookie » ; « refuses an expired link, with the same page as any other refusal » ; « refuses a link for another page than the host's » ; « refuses a link for a blocked account »)
 
@@ -534,6 +541,14 @@ Commit : `b1a0144` — Test : [`apps/server/src/verify/run.test.ts`](apps/server
 
 Commit : `5208643` — Test : [`apps/server/src/verify/steps.integration.test.ts`](apps/server/src/verify/steps.integration.test.ts) (« n1: a gesture that leaves the page through %s is marked, and nothing of the blank page is shown ») ; [`apps/server/src/verify/run.test.ts`](apps/server/src/verify/run.test.ts) (« n1: a gesture that leaves the page without a request is marked; nothing after it is shown » ; « n1: the last gesture that leaves the page is marked too »)
 
+#### Scénario : en mode `subdomain`, un geste vers une page de connexion est coupé
+
+- Étant donné une page en mode `subdomain`, dont l'hôte répond à `/auth/login` et `/auth/accounts` par une redirection vers l'hôte de base
+- Quand un geste mène à l'un de ces chemins
+- Alors la navigation est coupée et le geste porte `navigationBlocked` ; un autre chemin de la page, même sous `/auth/`, passe
+
+Commit : `09db7c3` — Test : [`apps/server/src/verify/run.test.ts`](apps/server/src/verify/run.test.ts) (« n2: in subdomain mode, a gesture to a sign-in page the host redirects off is cut » ; « n2: in subdomain mode, the page's other paths stay inside it »)
+
 #### Scénario : un téléchargement est refusé
 
 - Étant donné un lien de téléchargement
@@ -557,23 +572,55 @@ Commit : `2fafe2c`, `1ec2272`, `1883b2e`, `5be44f1` — Test : aucun
 #### Scénario : un push dont UPSTREAM.md oublie un commit
 
 - Étant donné un commit ajouté absent de la liste ou de la QA, ou une ligne qui cite autre chose qu'un ajout
-- Quand le fork est poussé
+- Quand le fork est poussé vers `snotra`, depuis une branche, `HEAD` ou un hash
 - Alors le `pre-push` refuse et nomme chaque faute ; un fichier juste passe
 
-Commit : `a5d09cd` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« names an added commit the file forgets » ; « names an added commit missing from the list and from the QA » ; « names a hash of the list or the QA that is not an added commit » ; « accepts a pushed commit whose UPSTREAM.md matches its added commits » ; « leaves out a commit that only touches UPSTREAM.md »)
+Commit : `a5d09cd`, `80789b0` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« names an added commit the file forgets » ; « checks a push to snotra whatever the local ref (HEAD, a sha) » ; « names an added commit missing from the list and from the QA » ; « names a hash of the list or the QA that is not an added commit » ; « accepts a pushed commit whose UPSTREAM.md matches its added commits » ; « leaves out a commit that only touches UPSTREAM.md »)
 
-#### Scénario : ce qui éteindrait le contrôle est refusé
+#### Scénario : un fichier absent, vide, ou sans ajout
 
-- Étant donné un commit poussé du fork sans `UPSTREAM.md`, avec un fichier vide, avec une base qui n'est pas un commit de `origin/main`, avec zéro commit ajouté, ou sans `origin/main` en local
+- Étant donné un commit poussé du fork sans `UPSTREAM.md`, avec un fichier vide, ou dont les seuls commits depuis la base ne touchent que `UPSTREAM.md`
 - Quand le fork est poussé
 - Alors le `pre-push` refuse, chaque fois par une phrase, sans pile d'appels
 
-Commit : `a5d09cd` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« refuses a fork commit without UPSTREAM.md, in one sentence » ; « refuses an empty UPSTREAM.md with a sentence, not a stack » ; « refuses a base that is not a commit of the upstream main (a fork commit) » ; « refuses zero added commits » ; « refuses when the upstream ref is missing, and says to fetch it »)
+Commit : `a5d09cd`, `80789b0` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« refuses a fork commit without UPSTREAM.md, in one sentence » ; « refuses an empty UPSTREAM.md with a sentence, not a stack » ; « refuses zero added commits, on a real history » ; « refuses zero added commits »)
+
+#### Scénario : une base qui ne dit pas d'où on est parti
+
+- Étant donné une base prise dans le fork (même quand `origin/main` contient le fork), une base qui n'est pas un ancêtre du commit poussé, une base absente de `origin/main`, ou `origin/main` absent en local
+- Quand le fork est poussé
+- Alors le `pre-push` refuse en nommant la base ; sans `origin/main`, il dit de lancer `git fetch origin`
+
+Commit : `a5d09cd`, `80789b0` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« refuses a base taken in the fork, even once origin/main holds the fork » ; « refuses a base that is not an ancestor of the pushed commit » ; « refuses a base that is not a commit of the upstream main » ; « refuses when the upstream ref is missing, and says to fetch it »)
+
+#### Scénario : un rebase, ou le fork poussé vers `main`
+
+- Étant donné une branche `snotra` refaite sans le premier commit du fork (un rebase), ou un commit du fork poussé vers `main`
+- Quand elle est poussée
+- Alors le `pre-push` refuse : rebase interdit, fusionner ; le fork ne va pas sur `main`
+
+Commit : `80789b0` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« refuses a push to snotra that does not hold the fork's first commit (a rebase) » ; « refuses a fork commit pushed to main »)
+
+#### Scénario : une adaptation cachée dans une fusion
+
+- Étant donné une fusion qui change un fichier où elle n'avait pas de conflit
+- Quand le fork est poussé
+- Alors le `pre-push` refuse en nommant la fusion et le fichier ; une fusion qui ne fait que résoudre ses conflits passe
+
+Commit : `80789b0` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« refuses a merge that changes a file it had no conflict in » ; « accepts a merge that only resolves its conflicts »)
 
 #### Scénario : le contrôle lit ce qui est poussé
 
-- Étant donné un push qui supprime une branche, pousse `main` (la copie de l'origine), ou un commit dont l'arbre de travail diffère
+- Étant donné un push qui supprime une branche, un commit de l'origine poussé vers `main`, ou un commit dont l'arbre de travail diffère
 - Quand le `pre-push` tourne
-- Alors la suppression et `main` ne sont pas contrôlés, et le fichier lu est celui du commit poussé, pas celui du disque
+- Alors la suppression et le commit de l'origine ne sont pas contrôlés, et le fichier lu est celui du commit poussé, pas celui du disque
 
-Commit : `a5d09cd` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« ignores a deletion and a ref outside the fork (the upstream main) » ; « keeps the local commit of each pushed ref and ignores deletions » ; « reads the pushed commit, not the working tree »)
+Commit : `a5d09cd`, `80789b0` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« ignores a deletion and an upstream commit pushed to main » ; « keeps the local commit of each pushed ref and ignores deletions » ; « reads the pushed commit, not the working tree »)
+
+#### Scénario : le crochet se branche seul
+
+- Étant donné un clone du fork
+- Quand on lance `pnpm install`
+- Alors le script `prepare` pose `core.hooksPath .githooks` ; sans dépôt git (construction Docker), il le dit et réussit ; si git refuse, l'installation échoue
+
+Commit : `bc4ae71` — Test : [`scripts/install-snotra-hooks.test.mjs`](scripts/install-snotra-hooks.test.mjs) (« is the root package's prepare script » ; « points git at .githooks in a git checkout » ; « says so and succeeds where there is no git checkout (a Docker build) » ; « fails, without hiding it, when git refuses the setting »)
