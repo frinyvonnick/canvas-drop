@@ -1,6 +1,6 @@
 import type { VerifyLimits } from "@canvas-drop/shared";
 import sharp from "sharp";
-import { REDIRECTED_PAGES } from "../http/canvas-host-guard.js";
+import { isPlatformPath } from "../http/canvas-host-guard.js";
 import {
   type AllowedHosts,
   type BlockReason,
@@ -316,18 +316,17 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   const pageAddress = URL.parse(input.url);
   /**
    * V2 review I1: in path mode every page shares the origin; the path tells them apart.
-   * Review n2: in subdomain mode the page is its whole host, but the host answers its
-   * sign-in pages with a 302 to the base host, a target the route never sees: not inside.
+   * Review n2: in subdomain mode the page is its whole host, but the host guard answers
+   * its platform paths itself (`/auth/login` with a 302 to the base host, a target the
+   * route never sees). Those are not the page, compared decoded as Hono reads them; a
+   * path that does not decode is not the page either.
    */
   const insidePage = (address: string) => {
     const target = URL.parse(address);
-    return (
-      !!target &&
-      !!pageAddress &&
-      target.origin === pageAddress.origin &&
-      target.pathname.startsWith(pageAddress.pathname) &&
-      !REDIRECTED_PAGES.has(target.pathname)
-    );
+    if (!target || !pageAddress || target.origin !== pageAddress.origin) return false;
+    if (!target.pathname.startsWith(pageAddress.pathname)) return false;
+    const decoded = decodedPath(target.pathname);
+    return decoded !== null && !isPlatformPath(decoded);
   };
   /** Main-frame navigations cut once the page is reached: a gesture reads it (V2). */
   let navigationsCut = 0;
@@ -603,6 +602,15 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   };
   if (input.steps?.length) report.steps = stepResults.map((result) => ({ ...result }));
   return image ? { report, image: image.image, closed } : { report, closed };
+}
+
+/** A path decoded as Hono's `c.req.path` reads it; null when it does not decode. */
+function decodedPath(path: string): string | null {
+  try {
+    return decodeURI(path);
+  } catch {
+    return null;
+  }
 }
 
 /** The element a gesture aims at: by visible text, or by accessible role and name. */

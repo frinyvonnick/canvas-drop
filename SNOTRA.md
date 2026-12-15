@@ -292,10 +292,14 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
     cookie de cadre de VC2) ;
   - **en mode `subdomain`**, la page est tout son hôte, et la garde des hôtes de page
     (`canvas-host-guard.ts`) répond à `/auth/login` et `/auth/accounts` par un `302` vers
-    l'hôte de base. Ce cas contredisait l'hypothèse : un geste vers ces deux chemins est
-    donc coupé comme une sortie de la page (`navigationBlocked`), par la liste
-    `REDIRECTED_PAGES` de la garde, exportée pour l'outil. Prouvé avec le faux navigateur
-    seulement : le mode `subdomain` ne tourne pas en local (ci-dessous).
+    l'hôte de base. Ce cas contredisait l'hypothèse. Un geste vers un chemin de
+    plateforme de l'hôte (`/auth/…`, `/api/…`, `/mcp`, etc., la liste `isPlatformPath` de
+    la garde, exportée pour l'outil) est donc coupé comme une sortie de la page
+    (`navigationBlocked`). Le chemin est comparé décodé, comme Hono le lit : un lien
+    `/auth/%6Cogin` est coupé aussi, et un chemin qui ne se décode pas l'est également.
+    Aucun contenu de page ne vit sous ces préfixes : la garde y répond `404` ou `302`.
+    Prouvé avec le faux navigateur seulement : le mode `subdomain` ne tourne pas en local
+    (ci-dessous).
 
   En mode `path`, aucun de ces chemins n'est sous `/c/<slug>/`. Le reste de l'hypothèse
   n'est pas vérifié en vrai Chromium. Si elle tombe, le rapport le montre après coup : le
@@ -334,7 +338,9 @@ lance comme d'habitude (`pnpm test:sqlite`, `pnpm test:pg`).
 ## Les points de branchement dans les fichiers de l'amont
 
 Pour monter de version, suivre la procédure de [`UPSTREAM.md`](UPSTREAM.md) : une fusion,
-jamais un rebase, pour garder les hash. Chaque ligne ajoutée porte le commentaire
+jamais un rebase, pour garder les hash. Le crochet ne protège du rebase que la branche
+`snotra` : une autre branche de travail rebasée se pousse sans contrôle, et ne doit pas
+rejoindre `snotra` autrement que par une fusion. Chaque ligne ajoutée porte le commentaire
 `fork (snotra)`, `fork (snotra) VC1` ou `fork (snotra) VC2`.
 
 | Fichier | T1 et T2 | VC1, VC2 |
@@ -348,5 +354,5 @@ jamais un rebase, pour garder les hash. Chaque ligne ajoutée porte le commentai
 | `apps/server/src/mcp/server.ts` | `registerEmbedTool(server, deps, caller)` | `registerVerifyTool(server, deps, caller, requireRole)` après `list_pins` ; dans `whoami`, `catalog.tools` moins `verifyToolsHidden()` |
 | `apps/server/src/mcp/server.test.ts` | — | runtime factice (`beforeAll` / `afterAll`) ; entrée `verify_canvas` dans la matrice des rôles |
 | `package.json` (racine) | — | script `prepare` : `node scripts/install-snotra-hooks.mjs` |
-| `apps/server/src/http/canvas-host-guard.ts` | — | V2 : `export` de `REDIRECTED_PAGES`, lu par `verify/run.ts` |
+| `apps/server/src/http/canvas-host-guard.ts` | — | V2 : `export` de `isPlatformPath`, lu par `verify/run.ts` |
 | `apps/server/src/integration/scenario-harness.ts` | — | VC2 : options `strategy` (une identité par en-tête seulement, pour un navigateur sans identité) et `rootLogger` (lire le journal du serveur) de `makeHarness` |

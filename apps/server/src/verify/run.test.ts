@@ -856,8 +856,16 @@ describe("runVerify — gestures, review round 1 of V2 (fork snotra)", () => {
     expect(report.blocked).toEqual([]);
   });
 
-  it("n2: in subdomain mode, a gesture to a sign-in page the host redirects off is cut", async () => {
-    for (const signIn of ["auth/login", "auth/accounts"]) {
+  it("n2: in subdomain mode, a gesture to a platform path of the page host is cut, encoded or not", async () => {
+    for (const signIn of [
+      "auth/login",
+      "auth/accounts",
+      "auth/%6Cogin",
+      "%61uth/login",
+      "api/me",
+      "mcp",
+      "auth/%E0%A4%A",
+    ]) {
       const away = `${PAGE}${signIn}`;
       const { report, trace } = await play(
         { targets: ["text:Sign in"], onAction: { "click text:Sign in": [{ navigate: away }] } },
@@ -871,16 +879,16 @@ describe("runVerify — gestures, review round 1 of V2 (fork snotra)", () => {
     }
   });
 
-  it("n2: in subdomain mode, the page's other paths stay inside it", async () => {
+  it("n2: in subdomain mode, the page's own paths stay inside it", async () => {
     const { report, trace } = await play(
       {
         targets: ["text:In"],
-        onAction: { "click text:In": [{ navigate: `${PAGE}auth/help.html` }] },
+        onAction: { "click text:In": [{ navigate: `${PAGE}docs/help.html` }] },
       },
       [{ action: "click", target: { text: "In" } }],
       PAGE,
     );
-    expect(trace.continued).toContain(`GET ${PAGE}auth/help.html`);
+    expect(trace.continued).toContain(`GET ${PAGE}docs/help.html`);
     expect(report.steps).toEqual([{ action: "click", status: "ok" }]);
   });
 
