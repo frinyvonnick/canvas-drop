@@ -11,10 +11,12 @@
  * touches UPSTREAM.md is left out: no commit can hold its own hash, so the list and the
  * QA of a patch land in such a commit after the patch.
  *
- * Refused as well: a fork commit without UPSTREAM.md, a base that is not a commit of the
- * upstream main (`origin/main`, the fork's main, which follows upstream), and zero added
- * commits. A pushed ref outside the fork (no descendant of its first commit, like the
- * upstream main) and a deletion are not checked.
+ * Refused as well: a fork commit without UPSTREAM.md; a base taken in the fork, not an
+ * ancestor of the pushed commit, or not a commit of the upstream main (`origin/main`, the
+ * fork's main, which follows upstream); zero added commits; a merge that changes a file it
+ * had no conflict in; a push to `snotra` that lacks the fork's first commit (a rebase);
+ * a fork commit pushed to `main`. An upstream commit pushed elsewhere and a deletion are
+ * not checked.
  *
  * Runs from `.githooks/pre-push`, which passes the pushed refs on stdin:
  *
@@ -32,6 +34,10 @@ const UPSTREAM_FILE = "UPSTREAM.md";
 const UPSTREAM_REF = "refs/remotes/origin/main";
 /** The first commit of the fork: a pushed commit that descends from it is the fork's. */
 const FORK_ROOT = "43ddbdad2b95e3d50cd8658f29536143a9990063";
+/** The fork's branch: every push to it is checked, so a rebase cannot slip past. */
+const FORK_BRANCH = "refs/heads/snotra";
+/** The fork's main follows upstream: no fork commit goes there. */
+const UPSTREAM_BRANCH = "refs/heads/main";
 const ZERO_SHA = /^0{40}$/;
 const BASE_LINE = /^(?:- )?Commit de base\s*:\s*`([0-9a-f]{40})`/m;
 const LIST_LINE = /^- `([0-9a-f]{7,40})`/;
@@ -132,15 +138,17 @@ export function upstreamFaults(upstream, added) {
 }
 
 /**
- * The local commit of each pushed ref, from the pre-push stdin
+ * The local commit and the remote ref of each push, from the pre-push stdin
  * (`<local ref> <local sha> <remote ref> <remote sha>`); a deletion is left out.
  * @param {string} stdin
+ * @returns {{ sha: string, remoteRef: string }[]}
  */
 export function pushedCommits(stdin) {
   return stdin
     .split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/)[1])
-    .filter((sha) => !!sha && /^[0-9a-f]{40}$/.test(sha) && !ZERO_SHA.test(sha));
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([, sha]) => !!sha && /^[0-9a-f]{40}$/.test(sha) && !ZERO_SHA.test(sha))
+    .map(([, sha, remoteRef]) => ({ sha: sha ?? "", remoteRef: remoteRef ?? "" }));
 }
 
 /**
@@ -155,16 +163,29 @@ export function checkPush({ root, stdin, upstreamRef = UPSTREAM_REF, forkRoot = 
   const checked = [];
   /** @type {string[]} */
   const faults = [];
-  for (const sha of pushedCommits(stdin)) {
-    const ancestry = git(["merge-base", "--is-ancestor", forkRoot, sha]);
-    if (ancestry.status === 1) continue;
+  for (const { sha, remoteRef } of pushedCommits(stdin)) {
     const where = sha.slice(0, 9);
-    if (ancestry.status !== 0) {
+    const ancestry = git(["merge-base", "--is-ancestor", forkRoot, sha]);
+    if (ancestry.status !== 0 && ancestry.status !== 1) {
       faults.push(`${where} : premier commit du fork ${forkRoot.slice(0, 9)} introuvable`);
       continue;
     }
+    const inFork = ancestry.status === 0;
+    if (!inFork && remoteRef === FORK_BRANCH) {
+      faults.push(
+        `${where} : le premier commit du fork ${forkRoot.slice(0, 9)} manque : rebase interdit, fusionner`,
+      );
+      continue;
+    }
+    if (!inFork) continue;
+    if (remoteRef === UPSTREAM_BRANCH) {
+      faults.push(`${where} : un commit du fork ne va pas sur main, qui suit l’origine`);
+      continue;
+    }
     checked.push(sha);
-    faults.push(...commitFaults(git, sha, upstreamRef).map((fault) => `${where} : ${fault}`));
+    faults.push(
+      ...commitFaults(git, sha, upstreamRef, forkRoot).map((fault) => `${where} : ${fault}`),
+    );
   }
   return { checked, faults };
 }
@@ -173,8 +194,9 @@ export function checkPush({ root, stdin, upstreamRef = UPSTREAM_REF, forkRoot = 
  * @param {(args: string[]) => import("node:child_process").SpawnSyncReturns<string>} git
  * @param {string} sha
  * @param {string} upstreamRef
+ * @param {string} forkRoot
  */
-function commitFaults(git, sha, upstreamRef) {
+function commitFaults(git, sha, upstreamRef, forkRoot) {
   const file = git(["show", `${sha}:${UPSTREAM_FILE}`]);
   if (file.status !== 0) return [`${UPSTREAM_FILE} absent de ce commit`];
   let upstream;
@@ -183,16 +205,79 @@ function commitFaults(git, sha, upstreamRef) {
   } catch (error) {
     return [error instanceof Error ? error.message : String(error)];
   }
+  const base = upstream.base.slice(0, 9);
+  // Checked before origin/main, a local ref that a wrong push can fill with the fork.
+  if (git(["merge-base", "--is-ancestor", forkRoot, upstream.base]).status === 0) {
+    return [`la base ${base} est un commit du fork, pas de l’origine`];
+  }
+  if (git(["merge-base", "--is-ancestor", upstream.base, sha]).status !== 0) {
+    return [`la base ${base} n’est pas un ancêtre de ce commit`];
+  }
   if (git(["rev-parse", "--verify", "--quiet", `${upstreamRef}^{commit}`]).status !== 0) {
     return [`${upstreamRef} introuvable ; lancer git fetch origin`];
   }
   const inUpstream = git(["merge-base", "--is-ancestor", upstream.base, upstreamRef]);
   if (inUpstream.status !== 0) {
-    return [`la base ${upstream.base.slice(0, 9)} n’est pas un commit de ${upstreamRef}`];
+    return [`la base ${base} n’est pas un commit de ${upstreamRef}`];
   }
   const log = git(["log", "--no-merges", "--format=%H", "--name-only", `${upstream.base}..${sha}`]);
   if (log.status !== 0) return [`git log a échoué : ${(log.stderr || "").trim()}`];
-  return upstreamFaults(upstream, addedCommits(log.stdout));
+  return [
+    ...upstreamFaults(upstream, addedCommits(log.stdout)),
+    ...mergeFaults(git, upstream.base, sha),
+  ];
+}
+
+/**
+ * A merge only resolves its conflicts: in `git show --remerge-diff`, every file it
+ * changes carries a "remerge CONFLICT" line. Any other change is an adaptation hidden
+ * from the list, which goes in its own commit.
+ * @param {(args: string[]) => import("node:child_process").SpawnSyncReturns<string>} git
+ * @param {string} base
+ * @param {string} sha
+ */
+function mergeFaults(git, base, sha) {
+  const merges = git(["log", "--merges", "--format=%H", `${base}..${sha}`]);
+  if (merges.status !== 0) return [`git log --merges a échoué : ${(merges.stderr || "").trim()}`];
+  /** @type {string[]} */
+  const faults = [];
+  for (const merge of merges.stdout.split(/\r?\n/).filter(Boolean)) {
+    const shown = git(["show", "--remerge-diff", "--format=", merge]);
+    if (shown.status !== 0) {
+      faults.push(`git show --remerge-diff ${merge.slice(0, 9)} a échoué`);
+      continue;
+    }
+    for (const file of filesWithoutConflict(shown.stdout)) {
+      faults.push(
+        `la fusion ${merge.slice(0, 9)} change ${file} sans conflit : une adaptation va dans son propre commit, listé`,
+      );
+    }
+  }
+  return faults;
+}
+
+/** The files of a remerge diff whose block has no "remerge CONFLICT" line. @param {string} diff */
+export function filesWithoutConflict(diff) {
+  /** @type {string[]} */
+  const files = [];
+  /** @type {string | null} */
+  let file = null;
+  let conflict = false;
+  const close = () => {
+    if (file && !conflict) files.push(file);
+  };
+  for (const line of diff.split(/\r?\n/)) {
+    const header = /^diff --git a\/.* b\/(.*)$/.exec(line);
+    if (header) {
+      close();
+      file = header[1] ?? null;
+      conflict = false;
+    } else if (line.startsWith("remerge CONFLICT")) {
+      conflict = true;
+    }
+  }
+  close();
+  return files;
 }
 
 function main() {

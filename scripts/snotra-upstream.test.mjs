@@ -87,7 +87,7 @@ describe("pushedCommits", () => {
       `(delete) ${ZERO} refs/heads/old ${SHA("c")}`,
       "",
     ].join("\n");
-    expect(pushedCommits(stdin)).toEqual([SHA("a")]);
+    expect(pushedCommits(stdin)).toEqual([{ sha: SHA("a"), remoteRef: "refs/heads/snotra" }]);
   });
 });
 
@@ -148,13 +148,114 @@ describe("checkPush — real git", () => {
     expect(faults[0]).not.toMatch(/at .*\.mjs/);
   });
 
-  it("refuses a base that is not a commit of the upstream main (a fork commit)", () => {
+  it("refuses a base that is not a commit of the upstream main", () => {
+    git("checkout", "-q", "-b", "side", base);
+    const side = commit("side.ts", "side\n", "side commit, upstream of nothing");
+    git("checkout", "-q", "snotra");
+    git("merge", "-q", "--no-ff", "-m", "merge side", side);
+    const head = commit("UPSTREAM.md", upstreamText(side, [firstFork], [firstFork]), "base");
+    expect(check(pushOf(head)).faults).toEqual([
+      `${head.slice(0, 9)} : la base ${side.slice(0, 9)} n’est pas un commit de refs/remotes/origin/main`,
+    ]);
+  });
+
+  it("refuses a base taken in the fork, even once origin/main holds the fork", () => {
+    const code = commit("other.ts", "x\n", "patch");
+    git("update-ref", "refs/remotes/origin/main", code);
+    const later = commit("later.ts", "y\n", "later patch");
+    const head = commit("UPSTREAM.md", upstreamText(code, [later], [later]), "moved base");
+    expect(check(pushOf(head)).faults).toEqual([
+      `${head.slice(0, 9)} : la base ${code.slice(0, 9)} est un commit du fork, pas de l’origine`,
+    ]);
+  });
+
+  it("refuses a base that is not an ancestor of the pushed commit", () => {
+    git("checkout", "-q", "main");
+    const newer = commit("app.ts", "upstream 2\n", "newer upstream, not merged");
+    git("update-ref", "refs/remotes/origin/main", newer);
+    git("checkout", "-q", "snotra");
+    const head = commit("UPSTREAM.md", upstreamText(newer, [firstFork], [firstFork]), "base");
+    expect(check(pushOf(head)).faults).toEqual([
+      `${head.slice(0, 9)} : la base ${newer.slice(0, 9)} n’est pas un ancêtre de ce commit`,
+    ]);
+  });
+
+  it("refuses zero added commits, on a real history", () => {
+    // A fork whose only commit touches UPSTREAM.md: nothing is added.
+    git("checkout", "-q", "-b", "empty-fork", base);
+    const only = commit("UPSTREAM.md", upstreamText(base, [], []), "docs only");
+    const { faults } = checkPush({
+      root,
+      stdin: pushOf(only),
+      upstreamRef: "refs/remotes/origin/main",
+      forkRoot: only,
+    });
+    expect(faults).toEqual([
+      `${only.slice(0, 9)} : aucun commit ajouté depuis la base : la base ne peut pas être un commit du fork`,
+    ]);
+  });
+
+  it("checks a push to snotra whatever the local ref (HEAD, a sha)", () => {
+    commit("UPSTREAM.md", upstreamText(base, [firstFork], [firstFork]), "docs");
     const code = commit("other.ts", "x\n", "unlisted patch");
-    const head = commit("UPSTREAM.md", upstreamText(code, [], []), "moved base");
-    const { faults } = check(pushOf(head));
-    expect(faults).toContainEqual(
-      `${head.slice(0, 9)} : la base ${code.slice(0, 9)} n’est pas un commit de refs/remotes/origin/main`,
+    for (const local of ["HEAD", code]) {
+      const { faults } = check(`${local} ${code} refs/heads/snotra ${ZERO}\n`);
+      expect(faults, local).toHaveLength(2);
+    }
+  });
+
+  it("refuses a push to snotra that does not hold the fork's first commit (a rebase)", () => {
+    git("checkout", "-q", "-b", "rebased", base);
+    const rebased = commit("fork.ts", "fork\n", "fork patch, rebased");
+    commit("UPSTREAM.md", upstreamText(base, [rebased], [rebased]), "docs");
+    const head = git("rev-parse", "HEAD");
+    expect(check(`HEAD ${head} refs/heads/snotra ${ZERO}\n`).faults).toEqual([
+      `${head.slice(0, 9)} : le premier commit du fork ${firstFork.slice(0, 9)} manque : rebase interdit, fusionner`,
+    ]);
+  });
+
+  it("refuses a fork commit pushed to main", () => {
+    const head = commit("UPSTREAM.md", upstreamText(base, [firstFork], [firstFork]), "docs");
+    expect(check(`refs/heads/snotra ${head} refs/heads/main ${ZERO}\n`).faults).toEqual([
+      `${head.slice(0, 9)} : un commit du fork ne va pas sur main, qui suit l’origine`,
+    ]);
+  });
+
+  it("refuses a merge that changes a file it had no conflict in", () => {
+    git("checkout", "-q", "main");
+    const upstreamNext = commit("app.ts", "upstream 2\n", "upstream next");
+    git("update-ref", "refs/remotes/origin/main", upstreamNext);
+    git("checkout", "-q", "snotra");
+    git("merge", "-q", "--no-ff", "--no-commit", upstreamNext);
+    writeFileSync(join(root, "fork.ts"), "fork, adapted in the merge\n");
+    git("add", "fork.ts");
+    git("commit", "-q", "-m", "merge upstream next");
+    const merge = git("rev-parse", "HEAD");
+    const head = commit(
+      "UPSTREAM.md",
+      upstreamText(upstreamNext, [firstFork], [firstFork]),
+      "docs",
     );
+    expect(check(pushOf(head)).faults).toEqual([
+      `${head.slice(0, 9)} : la fusion ${merge.slice(0, 9)} change fork.ts sans conflit : une adaptation va dans son propre commit, listé`,
+    ]);
+  });
+
+  it("accepts a merge that only resolves its conflicts", () => {
+    git("checkout", "-q", "main");
+    const upstreamNext = commit("fork.ts", "upstream side\n", "upstream touches fork.ts");
+    git("update-ref", "refs/remotes/origin/main", upstreamNext);
+    git("checkout", "-q", "snotra");
+    expect(() => git("merge", "-q", "--no-ff", upstreamNext)).toThrow();
+    writeFileSync(join(root, "fork.ts"), "fork and upstream\n");
+    git("add", "fork.ts");
+    git("commit", "-q", "--no-edit");
+    const head = commit(
+      "UPSTREAM.md",
+      upstreamText(upstreamNext, [firstFork], [firstFork]),
+      "docs",
+    );
+    expect(check(pushOf(head)).faults).toEqual([]);
   });
 
   it("refuses when the upstream ref is missing, and says to fetch it", () => {
@@ -188,7 +289,7 @@ describe("checkPush — real git", () => {
     expect(check(pushOf(head)).faults).toEqual([]);
   });
 
-  it("ignores a deletion and a ref outside the fork (the upstream main)", () => {
+  it("ignores a deletion and an upstream commit pushed to main", () => {
     writeFileSync(join(root, "UPSTREAM.md"), "");
     const stdin = [
       `(delete) ${ZERO} refs/heads/old ${firstFork}`,
