@@ -30,7 +30,8 @@ export interface VerifyRuntime {
   allowed: AllowedHosts;
   /** A verification slot, or null when VERIFY_CONCURRENCY are already running. */
   acquire(): (() => void) | null;
-  run(url: string): Promise<VerifyRunResult>;
+  /** `entryUrl`: VC2, the entry link made for the caller, opened before the page. */
+  run(url: string, entryUrl?: string): Promise<VerifyRunResult>;
 }
 
 export function createVerifyRuntime(options: {
@@ -54,9 +55,10 @@ export function createVerifyRuntime(options: {
         running--;
       };
     },
-    run(url) {
+    run(url, entryUrl) {
       return runVerify({
         url,
+        ...(entryUrl ? { entryUrl } : {}),
         allowed,
         limits,
         launch: () => options.launch(verifyLaunchArgs(allowed)),

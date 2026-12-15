@@ -19,8 +19,17 @@ import { scrubText, scrubUrl, type VerifyReport } from "./output.js";
  * requests are cut the same way. A write the gate cuts is answered with an empty 204,
  * as if it had worked: the page goes on as a visitor's would, and nothing is written.
  * Any other cut request is aborted. WebSockets, dialogs, downloads and service workers
- * are refused. The page is the public address, as a visitor opens it: no cookie, no
- * capture token.
+ * are refused. The page is the public address, as a visitor opens it: no capture token.
+ *
+ * VC2: a non-public page is opened with the caller's rights. The tool hands an entry link
+ * of T2, made in memory for the caller. The browser opens it; the entry route sets the
+ * frame cookie and answers 303 to the page, so the same navigation loads the page,
+ * once. Nothing of the entry is reported: the listeners and the request budget start
+ * with the page's own document request, after the redirect, when the token has left the
+ * address. An entry that does not reach the page reads `EMBED_ENTRY_FAILED`, never
+ * Playwright's message, which quotes the link; a page that fails after a good entry
+ * reads `PAGE_LOAD_FAILED`. The gate holds from the start: a write is cut with the
+ * caller's rights too.
  *
  * Structurally typed against the minimal Playwright surface it drives, like the
  * capture engine (`screenshots/capture.ts`), so the unit tests use a scripted page.
@@ -85,6 +94,7 @@ export interface VerifyPage {
   on(event: "response", handler: (response: VerifyResponse) => void): void;
   on(event: "requestfailed", handler: (request: VerifyRequest) => void): void;
   on(event: "requestfinished", handler: (request: VerifyRequest) => void): void;
+  on(event: "request", handler: (request: VerifyRequest) => void): void;
   on(event: "dialog", handler: (dialog: { dismiss(): Promise<void> }) => void): void;
   mainFrame(): VerifyFrame;
   goto(
@@ -126,8 +136,13 @@ export class VerifyLaunchError extends Error {
 }
 
 export interface VerifyInput {
-  /** The public page address, resolved by the tool from the canvas id. */
+  /** The page address, resolved by the tool from the canvas id. */
   url: string;
+  /**
+   * VC2: the entry link of T2 the tool made for the caller, opened before the page.
+   * Absent for a public page. Never reported, never logged.
+   */
+  entryUrl?: string;
   launch: () => Promise<VerifyBrowser>;
   allowed: AllowedHosts;
   limits: VerifyLimits;
@@ -206,6 +221,15 @@ function sourceOfStack(stack: string | undefined): string | undefined {
   return frame ? `${frame[1]}:${frame[2]}` : undefined;
 }
 
+/** Same address, query and fragment aside: the entry landed on the page, not elsewhere. */
+function sameDocument(address: string, expected: string): boolean {
+  const landed = URL.parse(address);
+  const target = URL.parse(expected);
+  return (
+    !!landed && !!target && landed.origin === target.origin && landed.pathname === target.pathname
+  );
+}
+
 function hostOf(address: string): string {
   return URL.parse(address)?.hostname ?? "";
 }
@@ -243,6 +267,13 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   let bytes = 0;
   let httpStatus: number | null = null;
   let loaded = false;
+  /**
+   * Listeners and the budget count nothing before the page's own document is requested:
+   * the entry of VC2 is not seen. Without an entry, from the start.
+   */
+  let observing = !input.entryUrl;
+  /** VC2: the navigation never reached the page itself (refused, failed, elsewhere). */
+  let entryFailed = false;
   /** The document answered: from then on the main frame keeps the page's origin. */
   let reached = false;
   const pageOrigin = URL.parse(input.url)?.origin ?? "";
@@ -273,6 +304,7 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       void dialog.dismiss().catch(() => {});
     });
     page.on("console", (message) => {
+      if (!observing) return;
       if (message.type() !== "error" || BROWSER_NETWORK_LOG.test(message.text())) return;
       const { url, lineNumber } = message.location();
       seen.consoleError({
@@ -282,10 +314,12 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       });
     });
     page.on("pageerror", (error) => {
+      if (!observing) return;
       const source = sourceOfStack(error.stack);
       seen.consoleError({ kind: "pageerror", text: error.message, ...(source ? { source } : {}) });
     });
     page.on("response", (response) => {
+      if (!observing) return;
       if (response.request().isNavigationRequest() && isMainFrame(response.request())) {
         reached = true;
       }
@@ -298,7 +332,7 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       }
     });
     page.on("requestfailed", (request) => {
-      if (cut.has(request)) return;
+      if (!observing || cut.has(request)) return;
       seen.failedRequest({
         url: request.url(),
         method: request.method(),
@@ -323,6 +357,17 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       }
     };
     const isMainFrame = (request: VerifyRequest) => frameOf(request) === page.mainFrame();
+    // VC2: the entry's 303 led the main frame to the page itself; observe from here on.
+    page.on("request", (request) => {
+      if (
+        !observing &&
+        request.isNavigationRequest() &&
+        isMainFrame(request) &&
+        sameDocument(request.url(), input.url)
+      ) {
+        observing = true;
+      }
+    });
     const decide = (request: VerifyRequest): RequestDecision => {
       const host = hostOf(request.url());
       const frame = frameOf(request);
@@ -342,8 +387,9 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       ) {
         return { allow: false, reason: "navigation", host };
       }
-      requests++;
-      if (requests > limits.maxRequests || bytes > limits.maxBytes) {
+      // The entry request (VC2) is not the page's: it does not count in its budget.
+      if (observing) requests++;
+      if (observing && (requests > limits.maxRequests || bytes > limits.maxBytes)) {
         return { allow: false, reason: "budget", host };
       }
       return classifyRequest(allowed, { url: request.url(), method: request.method() });
@@ -353,7 +399,7 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       const decision = decide(request);
       if (decision.allow) return route.continue().catch(() => {});
       cut.add(request);
-      seen.block(decision.host, decision.reason);
+      if (observing) seen.block(decision.host, decision.reason);
       if (decision.reason === "write") {
         return writeAnswerHeaders(request)
           .then((headers) => route.fulfill({ status: VERIFY_WRITE_ANSWER_STATUS, headers }))
@@ -362,17 +408,22 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       return route.abort("blockedbyclient").catch(() => {});
     });
     await context.routeWebSocket(/.*/, (socket) => {
-      seen.block(hostOf(socket.url()), "websocket");
+      if (observing) seen.block(hostOf(socket.url()), "websocket");
       return socket.close().catch(() => {});
     });
 
     try {
-      const response = await page.goto(input.url, { waitUntil: "load", timeout: remaining() });
+      const response = await page.goto(input.entryUrl ?? input.url, {
+        waitUntil: "load",
+        timeout: remaining(),
+      });
       httpStatus = response?.status() ?? null;
-      loaded = httpStatus === 200;
+      // With an entry, the page counts only once the navigation reached it.
+      loaded = httpStatus === 200 && observing;
     } catch {
       loaded = false;
     }
+    entryFailed = !observing;
     if (loaded) await page.waitForTimeout(limits.settleMs);
     title = await page.title().catch(() => "");
     shot = await capture(page, limits, remaining);
@@ -434,7 +485,8 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
     url: scrubUrl(input.url),
     status,
     httpStatus,
-    loadError: status === "load_failed" ? "PAGE_LOAD_FAILED" : null,
+    loadError:
+      status !== "load_failed" ? null : entryFailed ? "EMBED_ENTRY_FAILED" : "PAGE_LOAD_FAILED",
     title: seen.text(title),
     durationMs,
     ...snapshot,
