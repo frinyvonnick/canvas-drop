@@ -36,7 +36,8 @@ const PLATFORM_PREFIXES = [
   "/.well-known/oauth-protected-resource",
 ];
 
-const REDIRECTED_PAGES = new Set(["/auth/login", "/auth/accounts"]);
+// fork (snotra) V2: exported so verify_canvas cuts a gesture these pages would redirect.
+export const REDIRECTED_PAGES: ReadonlySet<string> = new Set(["/auth/login", "/auth/accounts"]);
 
 function isPlatformPath(path: string): boolean {
   return PLATFORM_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`));

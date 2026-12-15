@@ -282,13 +282,23 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
   d'une redirection par `context.route` : seule la première requête de la navigation y passe
   (c'est aussi ce qui laisse la page de VC2 se charger après le `303` de l'entrée). La coupure
   des navigations hors de la page ne voit donc pas une redirection. On suppose qu'aucune
-  réponse servie sous `/c/<slug>/` ne redirige hors de la page : canvas-drop sert des fichiers
+  réponse servie dans la page ne redirige hors d'elle : canvas-drop sert des fichiers
   statiques, sans redirection choisie par la page. Les redirections du serveur relevées le
-  15/12 n'y contredisent pas : la porte du mot de passe renvoie au même chemin, un alias de
-  slug n'est jamais l'adresse de la page (sa première requête est déjà coupée), et la
-  connexion (`/auth/login`) ne vise qu'un visiteur sans identité sur une page qui en demande
-  une, ce que la vérification ne rencontre pas (page publique, ou cookie de cadre de VC2).
-  Non vérifié en vrai Chromium. Si l'hypothèse tombe, le rapport le montre après coup : le
+  15/12 :
+  - la porte du mot de passe renvoie au même chemin ;
+  - un alias de slug n'est jamais l'adresse de la page : sa première requête est déjà coupée ;
+  - la connexion de la passerelle (`/auth/login`) ne vise qu'un visiteur sans identité sur
+    une page qui en demande une, ce que la vérification ne rencontre pas (page publique, ou
+    cookie de cadre de VC2) ;
+  - **en mode `subdomain`**, la page est tout son hôte, et la garde des hôtes de page
+    (`canvas-host-guard.ts`) répond à `/auth/login` et `/auth/accounts` par un `302` vers
+    l'hôte de base. Ce cas contredisait l'hypothèse : un geste vers ces deux chemins est
+    donc coupé comme une sortie de la page (`navigationBlocked`), par la liste
+    `REDIRECTED_PAGES` de la garde, exportée pour l'outil. Prouvé avec le faux navigateur
+    seulement : le mode `subdomain` ne tourne pas en local (ci-dessous).
+
+  En mode `path`, aucun de ces chemins n'est sous `/c/<slug>/`. Le reste de l'hypothèse
+  n'est pas vérifié en vrai Chromium. Si elle tombe, le rapport le montre après coup : le
   geste qui a mené ailleurs porte `leftPage: true`.
 - **Fuite par `dns-prefetch`.** Sans la règle de résolution de Chromium, elle n'est pas
   mesurée.
@@ -335,4 +345,5 @@ jamais un rebase, pour garder les hash. Chaque ligne ajoutée porte le commentai
 | `apps/server/src/mcp/tool-descriptors.ts` | entrée `create_embed_link` | import de `verifyCanvasDescriptor` ; entrée `verify_canvas` en fin de table |
 | `apps/server/src/mcp/server.ts` | `registerEmbedTool(server, deps, caller)` | `registerVerifyTool(server, deps, caller, requireRole)` après `list_pins` ; dans `whoami`, `catalog.tools` moins `verifyToolsHidden()` |
 | `apps/server/src/mcp/server.test.ts` | — | runtime factice (`beforeAll` / `afterAll`) ; entrée `verify_canvas` dans la matrice des rôles |
+| `apps/server/src/http/canvas-host-guard.ts` | — | V2 : `export` de `REDIRECTED_PAGES`, lu par `verify/run.ts` |
 | `apps/server/src/integration/scenario-harness.ts` | — | VC2 : options `strategy` (une identité par en-tête seulement, pour un navigateur sans identité) et `rootLogger` (lire le journal du serveur) de `makeHarness` |

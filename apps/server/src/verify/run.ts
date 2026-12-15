@@ -1,5 +1,6 @@
 import type { VerifyLimits } from "@canvas-drop/shared";
 import sharp from "sharp";
+import { REDIRECTED_PAGES } from "../http/canvas-host-guard.js";
 import {
   type AllowedHosts,
   type BlockReason,
@@ -313,14 +314,19 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   /** The document answered: from then on the main frame keeps the page's origin. */
   let reached = false;
   const pageAddress = URL.parse(input.url);
-  /** V2 review I1: in path mode every page shares the origin; the path tells them apart. */
+  /**
+   * V2 review I1: in path mode every page shares the origin; the path tells them apart.
+   * Review n2: in subdomain mode the page is its whole host, but the host answers its
+   * sign-in pages with a 302 to the base host, a target the route never sees: not inside.
+   */
   const insidePage = (address: string) => {
     const target = URL.parse(address);
     return (
       !!target &&
       !!pageAddress &&
       target.origin === pageAddress.origin &&
-      target.pathname.startsWith(pageAddress.pathname)
+      target.pathname.startsWith(pageAddress.pathname) &&
+      !REDIRECTED_PAGES.has(target.pathname)
     );
   };
   /** Main-frame navigations cut once the page is reached: a gesture reads it (V2). */
