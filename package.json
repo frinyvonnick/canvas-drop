@@ -19,6 +19,7 @@
     "node": "^26.15.0"
   },
   "scripts": {
+    "prepare": "node scripts/install-snotra-hooks.mjs",
     "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
     "dev:fresh": "pnpm reset:data && pnpm dev",
     "dev:stop": "node scripts/dev-stop.mjs",

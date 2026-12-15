@@ -316,12 +316,14 @@ CANVAS_DROP_TEST_SCREENSHOTS=1 pnpm exec vitest run apps/server/src/verify/run.i
 ```
 
 Le contrôle de `UPSTREAM.md` et ses tests tournent au `pre-push` du fork
-([`.githooks/pre-push`](.githooks/pre-push), à brancher une fois par clone :
-`git config core.hooksPath .githooks`). Ses tests tournent aussi dans la suite racine
+([`.githooks/pre-push`](.githooks/pre-push)). `pnpm install` le branche seul : le script
+`prepare` du `package.json` racine lance `scripts/install-snotra-hooks.mjs`, qui pose
+`core.hooksPath .githooks` (et le dit, sans rien poser, là où il n'y a pas de dépôt git,
+comme la construction Docker). Ses tests tournent aussi dans la suite racine
 (`scripts/*.test.mjs`) :
 
 ```bash
-pnpm exec vitest run scripts/snotra-upstream.test.mjs
+pnpm exec vitest run scripts/snotra-upstream.test.mjs scripts/install-snotra-hooks.test.mjs
 node scripts/snotra-upstream.mjs   # vérifie HEAD
 ```
 
@@ -345,5 +347,6 @@ jamais un rebase, pour garder les hash. Chaque ligne ajoutée porte le commentai
 | `apps/server/src/mcp/tool-descriptors.ts` | entrée `create_embed_link` | import de `verifyCanvasDescriptor` ; entrée `verify_canvas` en fin de table |
 | `apps/server/src/mcp/server.ts` | `registerEmbedTool(server, deps, caller)` | `registerVerifyTool(server, deps, caller, requireRole)` après `list_pins` ; dans `whoami`, `catalog.tools` moins `verifyToolsHidden()` |
 | `apps/server/src/mcp/server.test.ts` | — | runtime factice (`beforeAll` / `afterAll`) ; entrée `verify_canvas` dans la matrice des rôles |
+| `package.json` (racine) | — | script `prepare` : `node scripts/install-snotra-hooks.mjs` |
 | `apps/server/src/http/canvas-host-guard.ts` | — | V2 : `export` de `REDIRECTED_PAGES`, lu par `verify/run.ts` |
 | `apps/server/src/integration/scenario-harness.ts` | — | VC2 : options `strategy` (une identité par en-tête seulement, pour un navigateur sans identité) et `rootLogger` (lire le journal du serveur) de `makeHarness` |
