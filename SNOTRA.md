@@ -110,8 +110,9 @@ directive `frame-ancestors` change : `'self' <hôte de base>` suivi des origines
 
 - Outil MCP `verify_canvas`, inscrit seulement avec `CANVAS_DROP_VERIFY=on`. Éteint, il n'est
   pas listé, et `whoami` annonce le nombre d'outils réellement inscrits.
-- Entrée `{ "id": "<identifiant de la page>" }` : un identifiant, jamais une adresse (le schéma
-  refuse `:`, `/` et `.`). L'outil n'ouvre que l'adresse de la page (`canvasUrl`).
+- Entrée `{ "id": "<identifiant de la page>", "steps"?: [...] }` : un identifiant, jamais une
+  adresse (le schéma refuse `:`, `/` et `.`). L'outil n'ouvre que l'adresse de la page
+  (`canvasUrl`). `steps` (V2) est facultatif ; sans lui, l'outil fait comme avant.
 - Annotations : `readOnlyHint: true`, `destructiveHint: false`, `openWorldHint: false`.
 - Droits : la garde de rôle commune, minimum `editor` comme `inspect_version`. Page inconnue
   et page que la personne ne peut pas éditer se lisent pareil : `canvas not found`.
@@ -139,8 +140,34 @@ adresse perd sa requête et son fragment, et l'adresse d'entrée de T2 comme les
 | `ARCHIVED:` | page archivée, pour qui l'édite |
 | `NOT_PUBLISHED:` | page sans version en ligne |
 | `PRIVATE_NEEDS_EMBED:` | page qu'un visiteur anonyme ne peut pas ouvrir (restreinte, organisation, mot de passe, partage expiré, lien public hors service), quand l'intégration de T2 est coupée. Configurée, une telle page s'ouvre avec les droits de l'appelant (VC2) |
+| `STEPS_REFUSED:` | gestes au-delà d'un plafond de la configuration : trop de gestes, `wait` trop long, `value` trop longue (V2). Un geste mal formé (sélecteur CSS, champ inconnu, touche hors liste, rôle hors liste) est refusé par le schéma d'entrée. Dans les deux cas, avant d'ouvrir le navigateur |
 | `VERIFY_BUSY:` | une autre vérification tourne déjà |
 | `VERIFY_UNAVAILABLE:` | Chromium n'a pas démarré |
+
+### Les gestes (V2)
+
+Contrat dans `apps/server/src/verify/steps.ts`. Les gestes se jouent dans l'ordre, après le
+chargement et l'attente `SETTLE_MS`, avant la capture :
+
+| Geste | Champs | Effet |
+|---|---|---|
+| `click` | `target` | clique la cible |
+| `fill` | `target`, `value` | remplit le champ de la cible |
+| `press` | `key` | `Enter`, `Tab`, `Escape` ou une flèche |
+| `scroll` | `direction` (`down`, `up`) | un écran (800 px) |
+| `wait` | `ms` | attend |
+| `read` | — | rend le texte affiché par la page à ce moment |
+
+Une cible vaut `{ "text": "…" }` (texte visible) ou `{ "role": "button", "name": "…" }` (rôle
+et nom accessibles, rôle pris dans une liste fermée), jamais un sélecteur CSS ni du code ;
+la première cible visible est prise. Chaque geste rend `ok`, `target_not_found` (cible
+absente au bout de `STEP_TIMEOUT_MS`), `timed_out` (cible présente qui ne réagit pas, ou temps
+des gestes épuisé) ou `skipped` ; après un geste qui n'est pas `ok`, les suivants sont
+`skipped`, et le rapport revient quand même. Une page qui ne charge pas ne joue aucun geste.
+Le texte d'un `read` est coupé à `MAX_READ_CHARS`, nettoyé comme les autres textes de la page
+(`scrubText`) et marqué `untrusted: true`. La garde des écritures et la coupure des
+navigations hors de la page valent pendant les gestes : un clic qui fait écrire la page est
+répondu `204` et compté dans `blocked`, la page croit avoir enregistré, rien ne l'est.
 
 ### Le navigateur
 
@@ -154,7 +181,8 @@ adresse perd sa requête et son fragment, et l'adresse d'entrée de T2 comme les
   jeton a quitté l'adresse. Une navigation qui n'atteint pas la page (entrée refusée,
   réseau, autre adresse) rend `load_failed` avec `loadError: EMBED_ENTRY_FAILED` et le
   statut HTTP, jamais le message de Playwright ; une page qui répond autre chose que 200
-  après une entrée réussie rend `PAGE_LOAD_FAILED`. Le lien ne sort ni dans la réponse, ni
+  après une entrée réussie rend `PAGE_LOAD_FAILED`. Une entrée qui mène ailleurs que la page
+  ne rend ni titre ni capture (`screenshotError: OFF_PAGE`). Le lien ne sort ni dans la réponse, ni
   dans le journal d'audit (seul `embed_session_start` de l'entrée s'y ajoute). Le journal
   du serveur écrit le chemin `/.well-known/canvas-drop/embed`, comme toute requête, jamais
   sa requête ni le jeton (test en vrai Chromium). La garde des écritures tient aussi avec
@@ -189,6 +217,7 @@ adresse perd sa requête et son fragment, et l'adresse d'entrée de T2 comme les
 | `CANVAS_DROP_VERIFY` | `on` inscrit `verify_canvas` et installe Chromium au démarrage (absent : démarrage refusé). `off` par défaut. Tout autre mot fait refuser le démarrage. En production, `on` exige `CANVAS_DROP_SCREENSHOTS_SANDBOX=on` |
 | `CANVAS_DROP_VERIFY_CDN_HOSTS` | noms d'hôtes nus, séparés par des espaces, que la page peut lire. Sans schéma, chemin, port ni joker. Un hôte absent des sources `https://` de `CANVAS_DROP_PAGE_CSP` fait refuser le démarrage |
 | `CANVAS_DROP_VERIFY_TIMEOUT_MS`, `_SETTLE_MS`, `_MAX_REQUESTS`, `_MAX_BYTES`, `_MAX_CONSOLE_ERRORS`, `_MAX_FAILED_REQUESTS`, `_MAX_TEXT_CHARS`, `_MAX_SCREENSHOT_BYTES`, `_CONCURRENCY` | remplacent chacune une limite nommée de `verify-env.ts` (20 000 ms, 1 500 ms, 200 requêtes, 20 Mio, 50, 50, 500 caractères, 1 Mio, 1). Entier d'au moins 1 |
+| `CANVAS_DROP_VERIFY_MAX_STEPS`, `_STEP_TIMEOUT_MS`, `_MAX_WAIT_MS`, `_STEPS_TIMEOUT_MS`, `_MAX_FILL_CHARS`, `_MAX_READ_CHARS` | plafonds des gestes de V2 (20 gestes, 2 000 ms pour trouver une cible, 5 000 ms par `wait`, 10 000 ms pour tous les gestes, 500 et 2 000 caractères). Valeurs fixées sur les pages d'essai de V2 (minuteur : clic, lecture, attente de 2 s, lecture ; suivi : clic, lecture), jouées en moins de 3 s. Le démarrage est refusé si `_STEPS_TIMEOUT_MS` n'est pas sous `_TIMEOUT_MS`, ou si `_MAX_WAIT_MS` ou `_STEP_TIMEOUT_MS` le dépasse |
 
 Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_NONCE_CAP`
 (10 000). Plein de nonces encore valides, il refuse les liens neufs plutôt que d'en oublier un.
@@ -213,9 +242,13 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
   sur tout l'hôte de la page ; seule la garde de l'amont (`canvas-host-guard.ts`) y ferme
   l'API de gestion, `/mcp` et `/v1/canvases`, comme pour la session normale. Un test le fixe.
 
-- **VC2 : la requête d'entrée ne compte pas dans le budget de requêtes** de la page. Les
-  requêtes d'une page d'erreur d'entrée (401) ne sont ni relevées ni comptées ; les
-  écritures y restent coupées.
+- **VC2 : l'entrée a son propre budget**, avec les mêmes plafonds de requêtes et d'octets que
+  la page, sans entamer celui de la page. Les requêtes d'une page d'erreur d'entrée (401) ne
+  sont pas relevées ; les écritures y restent coupées (test).
+- **V2 : `/sdk/v1.js` ne se charge pas dans une page privée ouverte par le lien d'entrée**,
+  en mode `path` : le paquet est derrière la connexion du tableau de bord, que la session de
+  cadre ne remplace pas (mesuré : 401). Le test « Suivi » écrit donc comme `kv.set` du SDK,
+  par un `fetch` direct. Le mode `subdomain` n'est pas essayé.
 - **VC2 n'est prouvé qu'en mode `path` sur `http://localhost`.** Chromium y accepte le cookie
   `__Secure-` partitionné. Le mode `subdomain` (cookie posé sur `.<hôte de base>`) en `https`
   n'est pas essayé hors de la prod.

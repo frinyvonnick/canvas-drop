@@ -4,6 +4,7 @@ import { canvasUrl } from "../canvas/url.js";
 import { embedEnabled } from "../embed/frame-session.js";
 import { VerifyLaunchError } from "../verify/run.js";
 import { installedVerifyRuntime, type VerifyRuntime } from "../verify/runtime.js";
+import { stepsOverCaps } from "../verify/steps.js";
 import { makeEmbedLink } from "./embed-tool.js";
 import type { McpCaller, McpToolDeps, RequireRole } from "./server.js";
 import { tool } from "./tool-descriptors.js";
@@ -57,7 +58,7 @@ export function registerVerifyTool(
   // CANVAS_DROP_VERIFY=off: no tool, so the model never sees it.
   if (!runtime) return;
 
-  server.registerTool(...tool(VERIFY_TOOL_NAME), async ({ id }) => {
+  server.registerTool(...tool(VERIFY_TOOL_NAME), async ({ id, steps }) => {
     const gate = await requireRole(VERIFY_TOOL_NAME, id);
     if ("error" in gate) return gate.error;
     const { canvas } = gate;
@@ -82,6 +83,10 @@ export function registerVerifyTool(
       );
     }
 
+    // V2: the caps of the configuration, checked before the browser opens.
+    const overCaps = steps ? stepsOverCaps(steps, runtime.limits) : null;
+    if (overCaps) return fail(`STEPS_REFUSED: ${overCaps}`);
+
     const release = runtime.acquire();
     if (!release) return fail("VERIFY_BUSY: another verification is running; retry in a moment");
     // The slot is held until the browser is really closed, past the answer if need be.
@@ -93,7 +98,7 @@ export function registerVerifyTool(
         !isPublic && embedEnabled(config)
           ? makeEmbedLink(config, canvas, caller.userId).embedUrl
           : undefined;
-      const run = await runtime.run(url, entryUrl);
+      const run = await runtime.run(url, { entryUrl, ...(steps ? { steps } : {}) });
       closed = run.closed;
       const { report, image } = run;
       const out: VerifyToolOutput = { canvasId: canvas.id, version: version.number, ...report };

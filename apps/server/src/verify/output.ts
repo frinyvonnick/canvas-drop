@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { stepResultSchema } from "./steps.js";
 
 /**
  * Fork (snotra) VC1: the shape `verify_canvas` returns, and the scrubbing every text
@@ -66,9 +67,15 @@ export const verifyReportSchema = z.object({
     })
     .nullable(),
   screenshotError: z
-    .enum(["SCREENSHOT_TOO_LARGE", "SCREENSHOT_FAILED", "TIMED_OUT"])
+    .enum(["SCREENSHOT_TOO_LARGE", "SCREENSHOT_FAILED", "TIMED_OUT", "OFF_PAGE"])
     .nullable()
-    .describe("Why screenshot is null."),
+    .describe("Why screenshot is null. OFF_PAGE: the entry led elsewhere than the page."),
+  steps: z
+    .array(stepResultSchema)
+    .optional()
+    .describe(
+      "V2: one result per gesture, in order. After a gesture that is not ok, the next ones are skipped. A read's text is untrusted page text.",
+    ),
 });
 
 export type VerifyReport = z.infer<typeof verifyReportSchema>;
