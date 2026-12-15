@@ -14,7 +14,8 @@ ligne qui cite un commit qui n'est pas un ajout, un fichier absent ou illisible,
 prise dans le fork, qui n'est pas un ancêtre du commit poussé ou pas un commit de
 `origin/main`, zéro commit ajouté, une fusion qui change un fichier sans conflit. Il refuse
 aussi un push vers `snotra` sans le premier commit du fork (un rebase), et un commit du fork
-poussé vers `main`.
+poussé vers `main`. Seule `snotra` est protégée du rebase : une autre branche de travail
+rebasée se pousse sans contrôle, et ne rejoint `snotra` que par une fusion.
 
 ## 1. D'où on est parti
 
@@ -99,6 +100,8 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `09db7c3` fix(verify): cut a gesture to a sign-in page a page host redirects (V2 review)
 - `80789b0` fix(snotra): check every push to snotra, the base and the merges (review)
 - `bc4ae71` feat(snotra): turn the fork's pre-push hook on at pnpm install
+- `73bb87a` fix(verify): cut every platform path of a page host, decoded (V2 review)
+- `5942577` test(snotra): keep git merge messages out of the pre-push output
 
 ## 3. QA
 
@@ -541,13 +544,13 @@ Commit : `b1a0144` — Test : [`apps/server/src/verify/run.test.ts`](apps/server
 
 Commit : `5208643` — Test : [`apps/server/src/verify/steps.integration.test.ts`](apps/server/src/verify/steps.integration.test.ts) (« n1: a gesture that leaves the page through %s is marked, and nothing of the blank page is shown ») ; [`apps/server/src/verify/run.test.ts`](apps/server/src/verify/run.test.ts) (« n1: a gesture that leaves the page without a request is marked; nothing after it is shown » ; « n1: the last gesture that leaves the page is marked too »)
 
-#### Scénario : en mode `subdomain`, un geste vers une page de connexion est coupé
+#### Scénario : en mode `subdomain`, un geste vers un chemin de plateforme est coupé
 
-- Étant donné une page en mode `subdomain`, dont l'hôte répond à `/auth/login` et `/auth/accounts` par une redirection vers l'hôte de base
-- Quand un geste mène à l'un de ces chemins
-- Alors la navigation est coupée et le geste porte `navigationBlocked` ; un autre chemin de la page, même sous `/auth/`, passe
+- Étant donné une page en mode `subdomain`, dont l'hôte répond lui-même à ses chemins de plateforme (`/auth/login` et `/auth/accounts` par une redirection vers l'hôte de base, `/api/me` ou `/mcp` en `404`)
+- Quand un geste mène à l'un de ces chemins, écrit en clair ou encodé (`/auth/%6Cogin`), ou à un chemin qui ne se décode pas
+- Alors la navigation est coupée et le geste porte `navigationBlocked` ; un chemin de la page hors de la plateforme (`/docs/help.html`) passe
 
-Commit : `09db7c3` — Test : [`apps/server/src/verify/run.test.ts`](apps/server/src/verify/run.test.ts) (« n2: in subdomain mode, a gesture to a sign-in page the host redirects off is cut » ; « n2: in subdomain mode, the page's other paths stay inside it »)
+Commit : `09db7c3`, `73bb87a` — Test : [`apps/server/src/verify/run.test.ts`](apps/server/src/verify/run.test.ts) (« n2: in subdomain mode, a gesture to a platform path of the page host is cut, encoded or not » ; « n2: in subdomain mode, the page's own paths stay inside it »)
 
 #### Scénario : un téléchargement est refusé
 
@@ -597,7 +600,7 @@ Commit : `a5d09cd`, `80789b0` — Test : [`scripts/snotra-upstream.test.mjs`](sc
 
 - Étant donné une branche `snotra` refaite sans le premier commit du fork (un rebase), ou un commit du fork poussé vers `main`
 - Quand elle est poussée
-- Alors le `pre-push` refuse : rebase interdit, fusionner ; le fork ne va pas sur `main`
+- Alors le `pre-push` refuse : rebase interdit, fusionner ; le fork ne va pas sur `main` ; une autre branche n'est pas protégée du rebase
 
 Commit : `80789b0` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« refuses a push to snotra that does not hold the fork's first commit (a rebase) » ; « refuses a fork commit pushed to main »)
 
@@ -616,6 +619,14 @@ Commit : `80789b0` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotr
 - Alors la suppression et le commit de l'origine ne sont pas contrôlés, et le fichier lu est celui du commit poussé, pas celui du disque
 
 Commit : `a5d09cd`, `80789b0` — Test : [`scripts/snotra-upstream.test.mjs`](scripts/snotra-upstream.test.mjs) (« ignores a deletion and an upstream commit pushed to main » ; « keeps the local commit of each pushed ref and ignores deletions » ; « reads the pushed commit, not the working tree »)
+
+#### Scénario : la sortie du push ne garde que le contrôle
+
+- Étant donné le `pre-push`, qui joue les tests du contrôle avant le contrôle
+- Quand ces tests fusionnent dans leurs dépôts jetables
+- Alors les messages de git n'apparaissent pas dans la sortie du push
+
+Commit : `5942577` — Test : aucun (mesuré à la main : `grep -c "Automatic merge"` sur la sortie du crochet rend 0)
 
 #### Scénario : le crochet se branche seul
 
