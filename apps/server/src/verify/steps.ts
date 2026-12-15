@@ -92,6 +92,12 @@ export const stepResultSchema = z.object({
     .literal(true)
     .optional()
     .describe("The gesture made the page try to leave its address: cut, the page stayed."),
+  leftPage: z
+    .literal(true)
+    .optional()
+    .describe(
+      "The gesture left the page's address without a request to cut (about:blank, history.back()): the next gestures are skipped, no title nor capture (OFF_PAGE).",
+    ),
 });
 
 export type VerifyStepResult = z.infer<typeof stepResultSchema>;

@@ -38,7 +38,8 @@ const PLATFORM_PREFIXES = [
 
 const REDIRECTED_PAGES = new Set(["/auth/login", "/auth/accounts"]);
 
-function isPlatformPath(path: string): boolean {
+// fork (snotra) V2: exported so verify_canvas cuts a gesture to a platform path.
+export function isPlatformPath(path: string): boolean {
   return PLATFORM_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`));
 }
 

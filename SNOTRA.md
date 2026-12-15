@@ -1,19 +1,14 @@
 # Branche `snotra` du fork canvas-drop
 
-Cette branche porte le patch de Snotra au-dessus de canvas-drop. Elle part de `87f8ec6c`, le
-commit amont construit en production le 14/12. Elle sert trois tranches de la spec
-`docs/reference/spec-canvas-panneau-librechat.md` du dépôt Snotra :
+Cette branche porte le patch de Snotra au-dessus de canvas-drop. Ce fichier dit comment il
+marche : contrats, variables, limites, tests, points de branchement. D'où la branche part, la
+liste de ses commits ajoutés et ce que chacun change, scénario par scénario, sont dans
+[`UPSTREAM.md`](UPSTREAM.md), seule liste des ajouts du fork.
 
-- **T1** : canvas-drop pose lui-même toute la politique des pages ;
-- **T2** : un lien d'intégration signé ouvre une page dans un cadre de LibreChat ;
-- **VC1** : l'outil `verify_canvas` ouvre une page publique dans Chromium et rend ce qu'un
-  visiteur y rencontre. Spec de référence : dépôt Snotra, branche `dev`, commit `8e68a388`,
-  section « L'outil `verify_canvas` ».
-
-VC1 a été écrit sur la branche `verify-canvas`, partie elle aussi de `87f8ec6c`, puis fusionné
-ici. VC2 (pages privées par le lien d'entrée) est écrit sur la branche `verify-private-page`,
-partie de `snotra` (`c7a867e`) : tranche V1 de la spec des agents spécialisés du dépôt Snotra
-(`docs/reference/spec-agents-specialises-librechat.md`, § « Les pages privées »).
+Le patch sert trois tranches de la spec `docs/reference/spec-canvas-panneau-librechat.md` du
+dépôt Snotra (T1 : la politique des pages ; T2 : le lien d'intégration ; VC1 : l'outil
+`verify_canvas`), puis VC2 et V2 de la spec des agents spécialisés
+(`docs/reference/spec-agents-specialises-librechat.md`).
 
 Le code neuf vit dans :
 
@@ -172,7 +167,11 @@ répondu `204` et compté dans `blocked`, la page croit avoir enregistré, rien 
 geste qui fait quitter l'adresse de la page (autre origine, ou en mode `path` un chemin hors
 de `/c/<slug>/` : autre page, tableau de bord) est coupé par une réponse `204` au cadre
 principal : la page reste en place, le geste porte `navigationBlocked: true`, `blocked`
-compte une `navigation`. Un téléchargement est refusé par le navigateur et compté dans
+compte une `navigation`. Une sortie qui ne passe par aucune requête (lien vers `about:blank`,
+`history.back()` qui ramène à la première adresse) ne peut pas être coupée : après chaque geste,
+l'outil compare l'adresse du cadre principal à celle de la page ; hors d'elle, le geste porte
+`leftPage: true`, les gestes suivants sont `skipped`, et le rapport ne rend ni titre ni capture
+(`screenshotError: OFF_PAGE`). Un téléchargement est refusé par le navigateur et compté dans
 `blocked`, raison `download`. La description de l'outil demande de ne jamais remplir un
 secret : la page peut renvoyer ce qui est tapé vers un hôte qu'elle a le droit de lire.
 
@@ -279,6 +278,32 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
 - **Règles de spéculation.** `<script type="speculationrules">` fait des `GET` vers les hôtes
   permis sans passer par `context.route` : hors budget, mais en lecture seule ; les scripts de
   la page préchargée n'ont pas tourné à l'essai.
+- **Redirections : une hypothèse, pas une garde.** Playwright ne fait pas passer la cible
+  d'une redirection par `context.route` : seule la première requête de la navigation y passe
+  (c'est aussi ce qui laisse la page de VC2 se charger après le `303` de l'entrée). La coupure
+  des navigations hors de la page ne voit donc pas une redirection. On suppose qu'aucune
+  réponse servie dans la page ne redirige hors d'elle : canvas-drop sert des fichiers
+  statiques, sans redirection choisie par la page. Les redirections du serveur relevées le
+  15/12 :
+  - la porte du mot de passe renvoie au même chemin ;
+  - un alias de slug n'est jamais l'adresse de la page : sa première requête est déjà coupée ;
+  - la connexion de la passerelle (`/auth/login`) ne vise qu'un visiteur sans identité sur
+    une page qui en demande une, ce que la vérification ne rencontre pas (page publique, ou
+    cookie de cadre de VC2) ;
+  - **en mode `subdomain`**, la page est tout son hôte, et la garde des hôtes de page
+    (`canvas-host-guard.ts`) répond à `/auth/login` et `/auth/accounts` par un `302` vers
+    l'hôte de base. Ce cas contredisait l'hypothèse. Un geste vers un chemin de
+    plateforme de l'hôte (`/auth/…`, `/api/…`, `/mcp`, etc., la liste `isPlatformPath` de
+    la garde, exportée pour l'outil) est donc coupé comme une sortie de la page
+    (`navigationBlocked`). Le chemin est comparé décodé, comme Hono le lit : un lien
+    `/auth/%6Cogin` est coupé aussi, et un chemin qui ne se décode pas l'est également.
+    Aucun contenu de page ne vit sous ces préfixes : la garde y répond `404` ou `302`.
+    Prouvé avec le faux navigateur seulement : le mode `subdomain` ne tourne pas en local
+    (ci-dessous).
+
+  En mode `path`, aucun de ces chemins n'est sous `/c/<slug>/`. Le reste de l'hypothèse
+  n'est pas vérifié en vrai Chromium. Si elle tombe, le rapport le montre après coup : le
+  geste qui a mené ailleurs porte `leftPage: true`.
 - **Fuite par `dns-prefetch`.** Sans la règle de résolution de Chromium, elle n'est pas
   mesurée.
 - **Essai local en mode `path`.** canvas-drop refuse le mode `subdomain` sur une base
@@ -294,14 +319,29 @@ pnpm exec vitest run apps/server/src/embed apps/server/src/verify apps/server/sr
 CANVAS_DROP_TEST_SCREENSHOTS=1 pnpm exec vitest run apps/server/src/verify/run.integration.test.ts apps/server/src/verify/page-policy.integration.test.ts apps/server/src/verify/steps.integration.test.ts apps/server/src/mcp/verify-private.integration.test.ts
 ```
 
+Le contrôle de `UPSTREAM.md` et ses tests tournent au `pre-push` du fork
+([`.githooks/pre-push`](.githooks/pre-push)). `pnpm install` le branche seul : le script
+`prepare` du `package.json` racine lance `scripts/install-snotra-hooks.mjs`, qui pose
+`core.hooksPath .githooks` (et le dit, sans rien poser, là où il n'y a pas de dépôt git,
+comme la construction Docker). Ses tests tournent aussi dans la suite racine
+(`scripts/*.test.mjs`) :
+
+```bash
+pnpm exec vitest run scripts/snotra-upstream.test.mjs scripts/install-snotra-hooks.test.mjs
+node scripts/snotra-upstream.mjs   # vérifie HEAD
+```
+
 `apps/server/src/mcp/server.test.ts` installe un runtime de vérification factice pour tout le
 fichier : l'inventaire y est celui de `CANVAS_DROP_VERIFY=on`. La suite complète de l'amont se
 lance comme d'habitude (`pnpm test:sqlite`, `pnpm test:pg`).
 
 ## Les points de branchement dans les fichiers de l'amont
 
-Pour monter de version, rebaser `snotra` sur le nouveau commit amont. Chaque ligne ajoutée
-porte le commentaire `fork (snotra)`, `fork (snotra) VC1` ou `fork (snotra) VC2`.
+Pour monter de version, suivre la procédure de [`UPSTREAM.md`](UPSTREAM.md) : une fusion,
+jamais un rebase, pour garder les hash. Le crochet ne protège du rebase que la branche
+`snotra` : une autre branche de travail rebasée se pousse sans contrôle, et ne doit pas
+rejoindre `snotra` autrement que par une fusion. Chaque ligne ajoutée porte le commentaire
+`fork (snotra)`, `fork (snotra) VC1` ou `fork (snotra) VC2`.
 
 | Fichier | T1 et T2 | VC1, VC2 |
 |---|---|---|
@@ -313,4 +353,6 @@ porte le commentaire `fork (snotra)`, `fork (snotra) VC1` ou `fork (snotra) VC2`
 | `apps/server/src/mcp/tool-descriptors.ts` | entrée `create_embed_link` | import de `verifyCanvasDescriptor` ; entrée `verify_canvas` en fin de table |
 | `apps/server/src/mcp/server.ts` | `registerEmbedTool(server, deps, caller)` | `registerVerifyTool(server, deps, caller, requireRole)` après `list_pins` ; dans `whoami`, `catalog.tools` moins `verifyToolsHidden()` |
 | `apps/server/src/mcp/server.test.ts` | — | runtime factice (`beforeAll` / `afterAll`) ; entrée `verify_canvas` dans la matrice des rôles |
+| `package.json` (racine) | — | script `prepare` : `node scripts/install-snotra-hooks.mjs` |
+| `apps/server/src/http/canvas-host-guard.ts` | — | V2 : `export` de `isPlatformPath`, lu par `verify/run.ts` |
 | `apps/server/src/integration/scenario-harness.ts` | — | VC2 : options `strategy` (une identité par en-tête seulement, pour un navigateur sans identité) et `rootLogger` (lire le journal du serveur) de `makeHarness` |

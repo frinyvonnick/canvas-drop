@@ -37,6 +37,8 @@ export type SceneStep =
   | { popup: string }
   | { worker: string; method?: string }
   | { navigate: string }
+  /** The main frame moves to this address with no request, like `about:blank` (review n1). */
+  | { leaveTo: string }
   /** The page starts a download of this address (V2 review m3). */
   | { download: string };
 
@@ -362,6 +364,8 @@ export function fakeBrowser(scene: Scene): {
       await send(new FakeRequest(step.worker, step.method ?? "GET", false, null, 0));
     } else if ("navigate" in step) {
       await send(new FakeRequest(step.navigate, "GET", true, mainFrame, 0));
+    } else if ("leaveTo" in step) {
+      currentUrl = step.leaveTo;
     } else if ("download" in step) {
       emit("download", { url: () => step.download });
     }

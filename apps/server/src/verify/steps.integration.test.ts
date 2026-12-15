@@ -18,6 +18,7 @@ const RUN = process.env.CANVAS_DROP_TEST_SCREENSHOTS === "1";
 const PAGE_A = `<!doctype html><title>Page A</title><h1>Page A</h1>
 <a href="/c/other/">Ailleurs</a> <a href="/">Accueil</a> <a href="http://example.com/">Dehors</a>
 <a href="inside.html">Dedans</a> <a href="data.bin" download>Telecharger</a>
+<a href="about:blank">Vide</a> <button onclick="history.back()">Retour</button>
 <p hidden>Go</p><button onclick="document.querySelector('#out').textContent = 'clicked'">Go</button>
 <button>Envoyer</button><p id="out">waiting</p>`;
 
@@ -90,6 +91,28 @@ describe.skipIf(!RUN)("runVerify gestures — real Chromium, path mode (fork V2)
       expect(report.steps?.[2]?.text).toContain("Page A");
       expect(report.blocked).toContainEqual(expect.objectContaining({ reason: "navigation" }));
       expect(image).toBeDefined();
+    },
+    60_000,
+  );
+
+  it.each([
+    ["a link to about:blank", "Vide"],
+    ["history.back() to the first address", "Retour"],
+  ])(
+    "n1: a gesture that leaves the page through %s is marked, and nothing of the blank page is shown",
+    async (_, control) => {
+      const { report, image } = await play([
+        { action: "click", target: { text: control } },
+        { action: "wait", ms: 300 },
+        { action: "read" },
+      ]);
+      expect(report.steps).toEqual([
+        { action: "click", status: "ok", leftPage: true },
+        { action: "wait", status: "skipped" },
+        { action: "read", status: "skipped" },
+      ]);
+      expect(report).toMatchObject({ title: "", screenshotError: "OFF_PAGE", screenshot: null });
+      expect(image).toBeUndefined();
     },
     60_000,
   );

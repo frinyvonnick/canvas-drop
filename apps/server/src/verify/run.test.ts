@@ -820,6 +820,29 @@ describe("runVerify — gestures, review round 1 of V2 (fork snotra)", () => {
     }
   });
 
+  it("n1: a gesture that leaves the page without a request is marked; nothing after it is shown", async () => {
+    const { report, image, trace } = await play(
+      { targets: ["text:Blank"], onAction: { "click text:Blank": [{ leaveTo: "about:blank" }] } },
+      [{ action: "click", target: { text: "Blank" } }, { action: "read" }],
+    );
+    expect(report.steps).toEqual([
+      { action: "click", status: "ok", leftPage: true },
+      { action: "read", status: "skipped" },
+    ]);
+    expect(report).toMatchObject({ title: "", screenshot: null, screenshotError: "OFF_PAGE" });
+    expect(image).toBeUndefined();
+    expect(trace.actions).not.toContain("screenshot");
+  });
+
+  it("n1: the last gesture that leaves the page is marked too", async () => {
+    const { report } = await play(
+      { targets: ["text:Blank"], onAction: { "click text:Blank": [{ leaveTo: "about:blank" }] } },
+      [{ action: "click", target: { text: "Blank" } }],
+    );
+    expect(report.steps).toEqual([{ action: "click", status: "ok", leftPage: true }]);
+    expect(report.screenshotError).toBe("OFF_PAGE");
+  });
+
   it("I1: a navigation under the page's own path goes through, unmarked", async () => {
     const { report, trace } = await play(
       {
@@ -831,6 +854,42 @@ describe("runVerify — gestures, review round 1 of V2 (fork snotra)", () => {
     expect(trace.continued).toContain(`GET ${PATH_PAGE}next.html`);
     expect(report.steps).toEqual([{ action: "click", status: "ok" }]);
     expect(report.blocked).toEqual([]);
+  });
+
+  it("n2: in subdomain mode, a gesture to a platform path of the page host is cut, encoded or not", async () => {
+    for (const signIn of [
+      "auth/login",
+      "auth/accounts",
+      "auth/%6Cogin",
+      "%61uth/login",
+      "api/me",
+      "mcp",
+      "auth/%E0%A4%A",
+    ]) {
+      const away = `${PAGE}${signIn}`;
+      const { report, trace } = await play(
+        { targets: ["text:Sign in"], onAction: { "click text:Sign in": [{ navigate: away }] } },
+        [{ action: "click", target: { text: "Sign in" } }],
+        PAGE,
+      );
+      expect(trace.fulfilled, away).toEqual([{ request: `GET ${away}`, status: 204, headers: {} }]);
+      expect(report.steps, away).toEqual([
+        { action: "click", status: "ok", navigationBlocked: true },
+      ]);
+    }
+  });
+
+  it("n2: in subdomain mode, the page's own paths stay inside it", async () => {
+    const { report, trace } = await play(
+      {
+        targets: ["text:In"],
+        onAction: { "click text:In": [{ navigate: `${PAGE}docs/help.html` }] },
+      },
+      [{ action: "click", target: { text: "In" } }],
+      PAGE,
+    );
+    expect(trace.continued).toContain(`GET ${PAGE}docs/help.html`);
+    expect(report.steps).toEqual([{ action: "click", status: "ok" }]);
   });
 
   it("I2: a target is the first VISIBLE match", async () => {

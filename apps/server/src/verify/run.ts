@@ -1,5 +1,6 @@
 import type { VerifyLimits } from "@canvas-drop/shared";
 import sharp from "sharp";
+import { isPlatformPath } from "../http/canvas-host-guard.js";
 import {
   type AllowedHosts,
   type BlockReason,
@@ -313,15 +314,19 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   /** The document answered: from then on the main frame keeps the page's origin. */
   let reached = false;
   const pageAddress = URL.parse(input.url);
-  /** V2 review I1: in path mode every page shares the origin; the path tells them apart. */
+  /**
+   * V2 review I1: in path mode every page shares the origin; the path tells them apart.
+   * Review n2: in subdomain mode the page is its whole host, but the host guard answers
+   * its platform paths itself (`/auth/login` with a 302 to the base host, a target the
+   * route never sees). Those are not the page, compared decoded as Hono reads them; a
+   * path that does not decode is not the page either.
+   */
   const insidePage = (address: string) => {
     const target = URL.parse(address);
-    return (
-      !!target &&
-      !!pageAddress &&
-      target.origin === pageAddress.origin &&
-      target.pathname.startsWith(pageAddress.pathname)
-    );
+    if (!target || !pageAddress || target.origin !== pageAddress.origin) return false;
+    if (!target.pathname.startsWith(pageAddress.pathname)) return false;
+    const decoded = decodedPath(target.pathname);
+    return decoded !== null && !isPlatformPath(decoded);
   };
   /** Main-frame navigations cut once the page is reached: a gesture reads it (V2). */
   let navigationsCut = 0;
@@ -499,7 +504,18 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
     if (offPage) return;
     if (loaded) await page.waitForTimeout(limits.settleMs);
     if (loaded && input.steps?.length) {
-      await playSteps(page, input.steps, stepResults, limits, remaining, () => navigationsCut);
+      await playSteps(page, input.steps, stepResults, limits, remaining, {
+        navigationsCut: () => navigationsCut,
+        // Review n1: `about:blank` (a link, or history.back() to the first entry) is no
+        // request, so the route above cannot cut it; the address tells it.
+        leftPage: () => !insidePage(page.url()),
+      });
+      // The last gesture's navigation may land once it returned: checked once more.
+      const last = stepResults.findLast((result) => result.status !== "skipped");
+      if (last && !insidePage(page.url())) last.leftPage = true;
+      // Nothing of the address a gesture led to is shown, like an entry that led elsewhere.
+      offPage = stepResults.some((result) => result.leftPage);
+      if (offPage) return;
     }
     title = await page.title().catch(() => "");
     shot = await capture(page, limits, remaining);
@@ -588,6 +604,15 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   return image ? { report, image: image.image, closed } : { report, closed };
 }
 
+/** A path decoded as Hono's `c.req.path` reads it; null when it does not decode. */
+function decodedPath(path: string): string | null {
+  try {
+    return decodeURI(path);
+  } catch {
+    return null;
+  }
+}
+
 /** The element a gesture aims at: by visible text, or by accessible role and name. */
 function locate(page: VerifyPage, target: VerifyStepTarget): VerifyLocator {
   return (
@@ -611,19 +636,29 @@ async function playSteps(
   results: VerifyStepResult[],
   limits: VerifyLimits,
   callLeft: () => number,
-  navigationsCut: () => number,
+  watch: { navigationsCut: () => number; leftPage: () => boolean },
 ): Promise<void> {
   const deadline = performance.now() + limits.stepsTimeoutMs;
   const left = () => Math.min(Math.floor(deadline - performance.now()), callLeft());
   for (const [index, step] of steps.entries()) {
     const result = results[index];
     if (!result) return;
+    // A gesture whose navigation landed after it returned: marked now, the rest skipped.
+    const previous = results[index - 1];
+    if (previous && watch.leftPage()) {
+      previous.leftPage = true;
+      return;
+    }
     result.status = "timed_out";
     if (left() <= 0) return;
-    const cutBefore = navigationsCut();
+    const cutBefore = watch.navigationsCut();
     const outcome = await playStep(page, step, limits, left);
     result.status = outcome.status;
-    if (navigationsCut() > cutBefore) result.navigationBlocked = true;
+    if (watch.navigationsCut() > cutBefore) result.navigationBlocked = true;
+    if (watch.leftPage()) {
+      result.leftPage = true;
+      return;
+    }
     if (outcome.text !== undefined) {
       result.text = outcome.text;
       result.untrusted = true;
