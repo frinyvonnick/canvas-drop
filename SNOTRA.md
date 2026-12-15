@@ -172,7 +172,11 @@ répondu `204` et compté dans `blocked`, la page croit avoir enregistré, rien 
 geste qui fait quitter l'adresse de la page (autre origine, ou en mode `path` un chemin hors
 de `/c/<slug>/` : autre page, tableau de bord) est coupé par une réponse `204` au cadre
 principal : la page reste en place, le geste porte `navigationBlocked: true`, `blocked`
-compte une `navigation`. Un téléchargement est refusé par le navigateur et compté dans
+compte une `navigation`. Une sortie qui ne passe par aucune requête (lien vers `about:blank`,
+`history.back()` qui ramène à la première adresse) ne peut pas être coupée : après chaque geste,
+l'outil compare l'adresse du cadre principal à celle de la page ; hors d'elle, le geste porte
+`leftPage: true`, les gestes suivants sont `skipped`, et le rapport ne rend ni titre ni capture
+(`screenshotError: OFF_PAGE`). Un téléchargement est refusé par le navigateur et compté dans
 `blocked`, raison `download`. La description de l'outil demande de ne jamais remplir un
 secret : la page peut renvoyer ce qui est tapé vers un hôte qu'elle a le droit de lire.
 
@@ -279,6 +283,18 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
 - **Règles de spéculation.** `<script type="speculationrules">` fait des `GET` vers les hôtes
   permis sans passer par `context.route` : hors budget, mais en lecture seule ; les scripts de
   la page préchargée n'ont pas tourné à l'essai.
+- **Redirections : une hypothèse, pas une garde.** Playwright ne fait pas passer la cible
+  d'une redirection par `context.route` : seule la première requête de la navigation y passe
+  (c'est aussi ce qui laisse la page de VC2 se charger après le `303` de l'entrée). La coupure
+  des navigations hors de la page ne voit donc pas une redirection. On suppose qu'aucune
+  réponse servie sous `/c/<slug>/` ne redirige hors de la page : canvas-drop sert des fichiers
+  statiques, sans redirection choisie par la page. Les redirections du serveur relevées le
+  15/12 n'y contredisent pas : la porte du mot de passe renvoie au même chemin, un alias de
+  slug n'est jamais l'adresse de la page (sa première requête est déjà coupée), et la
+  connexion (`/auth/login`) ne vise qu'un visiteur sans identité sur une page qui en demande
+  une, ce que la vérification ne rencontre pas (page publique, ou cookie de cadre de VC2).
+  Non vérifié en vrai Chromium. Si l'hypothèse tombe, le rapport le montre après coup : le
+  geste qui a mené ailleurs porte `leftPage: true`.
 - **Fuite par `dns-prefetch`.** Sans la règle de résolution de Chromium, elle n'est pas
   mesurée.
 - **Essai local en mode `path`.** canvas-drop refuse le mode `subdomain` sur une base

@@ -499,7 +499,18 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
     if (offPage) return;
     if (loaded) await page.waitForTimeout(limits.settleMs);
     if (loaded && input.steps?.length) {
-      await playSteps(page, input.steps, stepResults, limits, remaining, () => navigationsCut);
+      await playSteps(page, input.steps, stepResults, limits, remaining, {
+        navigationsCut: () => navigationsCut,
+        // Review n1: `about:blank` (a link, or history.back() to the first entry) is no
+        // request, so the route above cannot cut it; the address tells it.
+        leftPage: () => !insidePage(page.url()),
+      });
+      // The last gesture's navigation may land once it returned: checked once more.
+      const last = stepResults.findLast((result) => result.status !== "skipped");
+      if (last && !insidePage(page.url())) last.leftPage = true;
+      // Nothing of the address a gesture led to is shown, like an entry that led elsewhere.
+      offPage = stepResults.some((result) => result.leftPage);
+      if (offPage) return;
     }
     title = await page.title().catch(() => "");
     shot = await capture(page, limits, remaining);
@@ -611,19 +622,29 @@ async function playSteps(
   results: VerifyStepResult[],
   limits: VerifyLimits,
   callLeft: () => number,
-  navigationsCut: () => number,
+  watch: { navigationsCut: () => number; leftPage: () => boolean },
 ): Promise<void> {
   const deadline = performance.now() + limits.stepsTimeoutMs;
   const left = () => Math.min(Math.floor(deadline - performance.now()), callLeft());
   for (const [index, step] of steps.entries()) {
     const result = results[index];
     if (!result) return;
+    // A gesture whose navigation landed after it returned: marked now, the rest skipped.
+    const previous = results[index - 1];
+    if (previous && watch.leftPage()) {
+      previous.leftPage = true;
+      return;
+    }
     result.status = "timed_out";
     if (left() <= 0) return;
-    const cutBefore = navigationsCut();
+    const cutBefore = watch.navigationsCut();
     const outcome = await playStep(page, step, limits, left);
     result.status = outcome.status;
-    if (navigationsCut() > cutBefore) result.navigationBlocked = true;
+    if (watch.navigationsCut() > cutBefore) result.navigationBlocked = true;
+    if (watch.leftPage()) {
+      result.leftPage = true;
+      return;
+    }
     if (outcome.text !== undefined) {
       result.text = outcome.text;
       result.untrusted = true;

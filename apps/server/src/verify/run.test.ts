@@ -820,6 +820,29 @@ describe("runVerify — gestures, review round 1 of V2 (fork snotra)", () => {
     }
   });
 
+  it("n1: a gesture that leaves the page without a request is marked; nothing after it is shown", async () => {
+    const { report, image, trace } = await play(
+      { targets: ["text:Blank"], onAction: { "click text:Blank": [{ leaveTo: "about:blank" }] } },
+      [{ action: "click", target: { text: "Blank" } }, { action: "read" }],
+    );
+    expect(report.steps).toEqual([
+      { action: "click", status: "ok", leftPage: true },
+      { action: "read", status: "skipped" },
+    ]);
+    expect(report).toMatchObject({ title: "", screenshot: null, screenshotError: "OFF_PAGE" });
+    expect(image).toBeUndefined();
+    expect(trace.actions).not.toContain("screenshot");
+  });
+
+  it("n1: the last gesture that leaves the page is marked too", async () => {
+    const { report } = await play(
+      { targets: ["text:Blank"], onAction: { "click text:Blank": [{ leaveTo: "about:blank" }] } },
+      [{ action: "click", target: { text: "Blank" } }],
+    );
+    expect(report.steps).toEqual([{ action: "click", status: "ok", leftPage: true }]);
+    expect(report.screenshotError).toBe("OFF_PAGE");
+  });
+
   it("I1: a navigation under the page's own path goes through, unmarked", async () => {
     const { report, trace } = await play(
       {
