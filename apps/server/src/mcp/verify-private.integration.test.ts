@@ -1,5 +1,7 @@
 import { createServer } from "node:net";
+import { Writable } from "node:stream";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { pino } from "pino";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AuthStrategy } from "../auth/strategy.js";
 import { canvasUrl } from "../canvas/url.js";
@@ -35,6 +37,39 @@ const EMBED_ENV = {
 /** The page tries to write with the caller's rights: the gate must cut it. */
 const PRIVATE_PAGE = `<!doctype html><title>Private demo</title><h1>Only for you</h1>
 <script>fetch("state", { method: "POST", body: "{}" });</script>`;
+
+/** How many scripts and images the healthy heavy page loads (B1 of the review). */
+const HEAVY_SCRIPTS = 10;
+const HEAVY_IMAGES = 40;
+const PIXEL = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>';
+
+/** A healthy restricted page with many resources: it must read `ok`, nothing failing. */
+const HEAVY_FILES: Record<string, string> = {
+  "index.html": `<!doctype html><title>Heavy demo</title><h1>Many files</h1>${Array.from(
+    { length: HEAVY_SCRIPTS },
+    (_, index) => `<script src="lib${index}.js"></script>`,
+  ).join("")}${Array.from(
+    { length: HEAVY_IMAGES },
+    (_, index) => `<img src="pic${index}.svg">`,
+  ).join("")}<script>fetch("data.json");</script>`,
+  "data.json": "{}",
+  ...Object.fromEntries(
+    Array.from({ length: HEAVY_SCRIPTS }, (_, index) => [`lib${index}.js`, `var x${index}=1;`]),
+  ),
+  ...Object.fromEntries(
+    Array.from({ length: HEAVY_IMAGES }, (_, index) => [`pic${index}.svg`, PIXEL]),
+  ),
+};
+
+/**
+ * A page that really writes to its own storage with the visitor's rights, as the SDK
+ * does (`PUT /v1/c/<slug>/kv/<key>`, cookie included). Path mode: `/c/<slug>/`.
+ */
+const WRITER_FILES: Record<string, string> = {
+  "index.html": `<!doctype html><title>Writer demo</title><h1>Writes</h1>
+<script>fetch("/v1" + location.pathname + "kv/state", { method: "PUT", credentials: "include",
+  headers: { "content-type": "application/json" }, body: JSON.stringify("written") });</script>`,
+};
 
 /**
  * Identity only from the `x-test-user` header, never a fallback: the browser sends no
@@ -92,8 +127,17 @@ describe.skipIf(!RUN)(
     async function setup(env: Record<string, string> = EMBED_ENV) {
       client = await makeTestDb("sqlite");
       const port = await freePort();
+      /** Every line the server logs, to look for a token in it. */
+      const logLines: string[] = [];
+      const sink = new Writable({
+        write(chunk, _encoding, done) {
+          logLines.push(String(chunk));
+          done();
+        },
+      });
       const h: Harness = makeHarness(client, {
         strategy: headerOnlyStrategy,
+        rootLogger: pino({ level: "debug" }, sink),
         config: scenarioConfig({
           CANVAS_DROP_URL_MODE: "path",
           CANVAS_DROP_BASE_URL: `http://localhost:${port}`,
@@ -122,13 +166,23 @@ describe.skipIf(!RUN)(
           name: who,
           isAdmin: false,
         });
-      const publishRestricted = async (ownerId: string, slug: string) => {
-        const page = await canvases.create({ ownerId, slug, apiKeyHash: `h-${slug}` });
-        await h.engine.deploy(page, "api", folder({ "index.html": PRIVATE_PAGE }), ownerId);
+      const publishRestricted = async (
+        ownerId: string,
+        slug: string,
+        files: Record<string, string> = { "index.html": PRIVATE_PAGE },
+      ) => {
+        const page = await canvases.create({
+          ownerId,
+          slug,
+          apiKeyHash: `h-${slug}`,
+          backendEnabled: true,
+        });
+        await h.engine.deploy(page, "api", folder(files), ownerId);
         return canvases.setAccess(page.id, "private");
       };
       return {
         h,
+        logLines,
         person,
         publishRestricted,
         connect: (userId: string) => connectMcp(h, { userId }),
@@ -197,6 +251,54 @@ describe.skipIf(!RUN)(
         loadError: "EMBED_ENTRY_FAILED",
       });
       expectNoEntryTrace(result);
+    }, 60_000);
+
+    it("reads a healthy restricted page with many files as ok: nothing of the entry comes out", async () => {
+      const { person, publishRestricted, connect } = await setup();
+      const owner = await person("owner");
+      const page = await publishRestricted(owner.id, "heavy", HEAVY_FILES);
+      const result = await call(await connect(owner.id), page.id);
+      expect(result.isError ? text(result) : "answered").toBe("answered");
+      expect(result.structuredContent).toMatchObject({
+        status: "ok",
+        httpStatus: 200,
+        loadError: null,
+        title: "Heavy demo",
+        consoleErrors: [],
+        failedRequests: [],
+        blocked: [],
+      });
+    }, 60_000);
+
+    it("never lets a write with the caller's rights reach the page's storage", async () => {
+      const { h, person, publishRestricted, connect } = await setup();
+      const owner = await person("owner");
+      const page = await publishRestricted(owner.id, "writer", WRITER_FILES);
+      const key = `/v1/c/${page.slug}/kv/state`;
+      // Control: the owner may really write there; the key starts absent.
+      expect((await h.GET(owner.email, key)).status).toBe(404);
+      const result = await call(await connect(owner.id), page.id);
+      // Storage first: the write never landed.
+      expect((await h.GET(owner.email, key)).status).toBe(404);
+      expect(result.structuredContent).toMatchObject({ status: "ok", httpStatus: 200 });
+      expect(result.structuredContent.blocked).toEqual([
+        { host: "localhost", reason: "write", count: 1 },
+      ]);
+    }, 60_000);
+
+    it("writes no link nor session token in the server log, entry refused or not", async () => {
+      const { logLines, person, publishRestricted, connect } = await setup();
+      const owner = await person("owner");
+      const outsider = await person("outsider", "elsewhere.test");
+      const page = await publishRestricted(owner.id, "logged");
+      const refused = await publishRestricted(outsider.id, "logged-refused");
+      await call(await connect(owner.id), page.id);
+      await call(await connect(outsider.id), refused.id);
+      const log = logLines.join("");
+      // The entry path is logged like any request path; never its query.
+      expect(log).toContain(".well-known/canvas-drop/embed");
+      expect(log).not.toContain("cdl1");
+      expect(log).not.toContain("cds1");
     }, 60_000);
 
     it("still refuses a restricted page with PRIVATE_NEEDS_EMBED when embedding is off", async () => {

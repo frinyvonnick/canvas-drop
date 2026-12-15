@@ -23,7 +23,7 @@ Le code neuf vit dans :
   `apps/server/src/mcp/verify-descriptor.ts`, `packages/shared/src/config/verify-env.ts`.
 
 Les fichiers de l'amont ne reçoivent que des lignes d'inscription, marquées `fork (snotra)`
-(T1, T2) ou `fork (snotra) VC1`.
+(T1, T2), `fork (snotra) VC1` ou `fork (snotra) VC2`.
 
 ## Le contrat de `create_embed_link`
 
@@ -146,12 +146,19 @@ adresse perd sa requête et son fragment, et l'adresse d'entrée de T2 comme les
 
 - Page publique : aucun cookie, aucune identité ; la page est vue comme par un visiteur anonyme.
 - Toute autre page (VC2) : l'outil fabrique en mémoire le lien d'entrée de T2 au nom de
-  l'appelant, par la fonction de `create_embed_link` (`makeEmbedLink`). Le navigateur l'ouvre
-  d'abord, ce qui pose le cookie de cadre, puis ouvre la page elle-même. L'entrée est une
-  étape à part : rien n'en est relevé, et un refus rend `load_failed` avec `loadError:
-  EMBED_ENTRY_FAILED` et le statut HTTP, jamais le message de Playwright. Le lien ne sort ni
-  dans la réponse, ni dans le journal d'audit (seul `embed_session_start` de l'entrée s'y
-  ajoute). La garde des écritures tient aussi avec ces droits.
+  l'appelant, par la fonction de `create_embed_link` (`makeEmbedLink`), juste avant
+  l'ouverture ; il vaut `CANVAS_DROP_EMBED_LINK_TTL_SECONDS`. Le navigateur l'ouvre : la
+  route d'entrée pose le cookie de cadre et répond `303` vers la page, que la même
+  navigation charge, une seule fois. Rien de l'entrée n'est relevé : écouteurs et budget de
+  requêtes partent de la requête du document de la page, après la redirection, quand le
+  jeton a quitté l'adresse. Une navigation qui n'atteint pas la page (entrée refusée,
+  réseau, autre adresse) rend `load_failed` avec `loadError: EMBED_ENTRY_FAILED` et le
+  statut HTTP, jamais le message de Playwright ; une page qui répond autre chose que 200
+  après une entrée réussie rend `PAGE_LOAD_FAILED`. Le lien ne sort ni dans la réponse, ni
+  dans le journal d'audit (seul `embed_session_start` de l'entrée s'y ajoute). Le journal
+  du serveur écrit le chemin `/.well-known/canvas-drop/embed`, comme toute requête, jamais
+  sa requête ni le jeton (test en vrai Chromium). La garde des écritures tient aussi avec
+  ces droits : le stockage de la page reste inchangé (même test).
 - La politique des pages de T1 s'applique (`bypassCSP: false`) : le vérificateur voit les
   refus de la politique dans `consoleErrors`, comme la console d'un visiteur. Il ne glisse
   aucun script dans la page ; titre, capture, console et requêtes passent hors de la
@@ -206,9 +213,9 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
   sur tout l'hôte de la page ; seule la garde de l'amont (`canvas-host-guard.ts`) y ferme
   l'API de gestion, `/mcp` et `/v1/canvases`, comme pour la session normale. Un test le fixe.
 
-- **VC2 ouvre une page privée deux fois.** L'entrée charge déjà la page (redirection `303`),
-  sans relevé, puis la page se recharge pour être observée. Les écritures du premier
-  chargement sont coupées aussi, mais ne sont pas comptées dans `blocked`.
+- **VC2 : la requête d'entrée ne compte pas dans le budget de requêtes** de la page. Les
+  requêtes d'une page d'erreur d'entrée (401) ne sont ni relevées ni comptées ; les
+  écritures y restent coupées.
 - **VC2 n'est prouvé qu'en mode `path` sur `http://localhost`.** Chromium y accepte le cookie
   `__Secure-` partitionné. Le mode `subdomain` (cookie posé sur `.<hôte de base>`) en `https`
   n'est pas essayé hors de la prod.
@@ -244,9 +251,9 @@ lance comme d'habitude (`pnpm test:sqlite`, `pnpm test:pg`).
 ## Les points de branchement dans les fichiers de l'amont
 
 Pour monter de version, rebaser `snotra` sur le nouveau commit amont. Chaque ligne ajoutée
-porte le commentaire `fork (snotra)` ou `fork (snotra) VC1`.
+porte le commentaire `fork (snotra)`, `fork (snotra) VC1` ou `fork (snotra) VC2`.
 
-| Fichier | T1 et T2 | VC1 |
+| Fichier | T1 et T2 | VC1, VC2 |
 |---|---|---|
 | `packages/shared/src/config/env.ts` | import de `embed-env.js` ; variables `CANVAS_DROP_PAGE_CSP` et `CANVAS_DROP_EMBED_*` dans le schéma ; contrôles dans le `superRefine` ; `pageCsp` et `embed` dans l'objet rendu | import de `verify-env.js` ; `...VERIFY_ENV_SHAPE` après `CANVAS_DROP_SCREENSHOTS_MAX_ATTEMPTS` ; `checkVerifyEnv(r, ctx, r.CANVAS_DROP_PAGE_CSP)` en tête du `superRefine` ; `verify: verifyConfigOf(r)` après `mcp` |
 | `packages/shared/src/index.ts` | — | `export * from "./config/verify-env.js";` |
@@ -256,4 +263,4 @@ porte le commentaire `fork (snotra)` ou `fork (snotra) VC1`.
 | `apps/server/src/mcp/tool-descriptors.ts` | entrée `create_embed_link` | import de `verifyCanvasDescriptor` ; entrée `verify_canvas` en fin de table |
 | `apps/server/src/mcp/server.ts` | `registerEmbedTool(server, deps, caller)` | `registerVerifyTool(server, deps, caller, requireRole)` après `list_pins` ; dans `whoami`, `catalog.tools` moins `verifyToolsHidden()` |
 | `apps/server/src/mcp/server.test.ts` | — | runtime factice (`beforeAll` / `afterAll`) ; entrée `verify_canvas` dans la matrice des rôles |
-| `apps/server/src/integration/scenario-harness.ts` | — | VC2 : option `strategy` de `makeHarness` (une identité par en-tête seulement, pour un navigateur sans identité) |
+| `apps/server/src/integration/scenario-harness.ts` | — | VC2 : options `strategy` (une identité par en-tête seulement, pour un navigateur sans identité) et `rootLogger` (lire le journal du serveur) de `makeHarness` |

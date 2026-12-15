@@ -507,25 +507,53 @@ describe("runVerify — output", () => {
 
 describe("runVerify — entry link of T2 (fork snotra, VC2)", () => {
   const ENTRY = `${PAGE}.well-known/canvas-drop/embed?t=cdl1.payload.signature`;
-  async function enter(scene: Scene) {
+  async function enter(scene: Scene, limits: Partial<VerifyLimits> = {}) {
     const browser = fakeBrowser(scene);
     const result = await runVerify({
       url: PAGE,
       entryUrl: ENTRY,
       launch: browser.launch,
       allowed,
-      limits: defaults,
+      limits: { ...defaults, ...limits },
     });
     return { ...result, trace: browser.trace };
   }
 
-  it("goes through the entry first, then opens and observes the page itself", async () => {
-    const { report, trace } = await enter({ title: "Mine", steps: [{ console: "boom" }] });
-    expect(trace.continued).toEqual([`GET ${ENTRY}`, `GET ${PAGE}`]);
+  it("observes the page the entry's 303 lands on, in one load, never reloading it", async () => {
+    const { report, trace } = await enter({
+      title: "Mine",
+      steps: [{ console: "boom" }, { request: `${PAGE}data.json` }],
+    });
+    // The redirected document does not pass the routes; the page's own request does.
+    expect(trace.continued).toEqual([`GET ${ENTRY}`, `GET ${PAGE}data.json`]);
     expect(report).toMatchObject({ url: PAGE, status: "errors", httpStatus: 200 });
-    // The page's steps are seen once, on the observed opening only.
     expect(report.consoleErrors).toEqual([{ kind: "console", text: "boom" }]);
+    expect(trace.settleWaits).toHaveLength(1);
     expect(JSON.stringify(report)).not.toContain("cdl1");
+  });
+
+  it("a page that fails after a good entry is PAGE_LOAD_FAILED, not EMBED_ENTRY_FAILED", async () => {
+    for (const [documentStatus, httpStatus] of [
+      [500, 500],
+      [404, 404],
+      [null, null],
+    ] as const) {
+      const { report } = await enter({ documentStatus });
+      expect(report).toMatchObject({
+        status: "load_failed",
+        httpStatus,
+        loadError: "PAGE_LOAD_FAILED",
+      });
+    }
+  });
+
+  it("the entry request does not count in the page's request budget", async () => {
+    const { report, trace } = await enter(
+      { steps: [{ request: `${PAGE}data.json` }] },
+      { maxRequests: 1 },
+    );
+    expect(report.blocked).toEqual([]);
+    expect(trace.continued).toContain(`GET ${PAGE}data.json`);
   });
 
   it("a refused entry is load_failed, EMBED_ENTRY_FAILED, and the page is not opened", async () => {

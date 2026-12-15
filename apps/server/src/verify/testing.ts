@@ -38,9 +38,10 @@ export type SceneStep =
 
 export interface Scene {
   /**
-   * Status the entry link of T2 lands on (VC2), after its redirect; 200 by default. The
-   * entry plays none of the steps: the page is then opened again, observed. `null`
-   * makes the entry navigation itself fail.
+   * The entry link of T2 (VC2). Absent: it answers 303 and the same navigation lands on
+   * the page, which loads as `documentStatus` and plays the steps; like Playwright, the
+   * redirected document does not pass the context's routes. A number: the entry answers
+   * that status itself, no redirect. `null`: the entry navigation fails.
    */
   entryStatus?: number | null;
   /** Status of the page document; `null` makes navigation itself fail. */
@@ -178,6 +179,7 @@ export function fakeBrowser(scene: Scene): {
    * fulfilled request is answered by the gate itself, with its response events.
    */
   async function send(request: FakeRequest): Promise<boolean> {
+    emit("request", request);
     let decided: "continue" | "abort" | "fulfill" | undefined;
     let answered = 0;
     await gate?.({
@@ -304,19 +306,25 @@ export function fakeBrowser(scene: Scene): {
         for (const step of scene.steps ?? []) await play(step);
         return new Promise<never>(() => {});
       }
-      const document = new FakeRequest(url, "GET", true, mainFrame, 1000);
+      let document = new FakeRequest(url, "GET", true, mainFrame, 1000);
       if (!(await send(document))) throw new Error(`net::ERR_FAILED at ${url}`);
       if (url.includes(".well-known/canvas-drop/embed")) {
         if (scene.entryStatus === null) throw new Error(`net::ERR_CONNECTION_REFUSED at ${url}`);
-        // Like the entry route's 303, the navigation lands on the page's own address.
-        const landedOn = url.replace(/\.well-known\/canvas-drop\/embed.*$/, "");
-        const entered: VerifyResponse = {
-          status: () => scene.entryStatus ?? 200,
-          url: () => landedOn,
-          request: () => document,
-        };
-        emit("response", entered);
-        return entered;
+        if (scene.entryStatus !== undefined) {
+          const refused = response(document, scene.entryStatus);
+          emit("response", refused);
+          return refused;
+        }
+        // The entry route's 303: the same navigation goes on to the page's own address.
+        emit("response", response(document, 303));
+        document = new FakeRequest(
+          url.replace(/\.well-known\/canvas-drop\/embed.*$/, ""),
+          "GET",
+          true,
+          mainFrame,
+          1000,
+        );
+        emit("request", document);
       }
       if (scene.documentStatus === null) throw new Error(`net::ERR_CONNECTION_REFUSED at ${url}`);
       const status = scene.documentStatus ?? 200;

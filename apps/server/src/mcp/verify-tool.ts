@@ -88,7 +88,7 @@ export function registerVerifyTool(
     let closed: Promise<void> | undefined;
     try {
       const url = canvasUrl(config, canvas.slug);
-      // VC2: the caller's own entry link, made at the last moment (valid two minutes).
+      // VC2: the caller's own entry link, made at the last moment (valid embed.linkTtlSec).
       const entryUrl =
         !isPublic && embedEnabled(config)
           ? makeEmbedLink(config, canvas, caller.userId).embedUrl

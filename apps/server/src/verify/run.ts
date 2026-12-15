@@ -22,11 +22,14 @@ import { scrubText, scrubUrl, type VerifyReport } from "./output.js";
  * are refused. The page is the public address, as a visitor opens it: no capture token.
  *
  * VC2: a non-public page is opened with the caller's rights. The tool hands an entry link
- * of T2, made in memory for the caller; the browser opens it first, which sets the frame
- * cookie, then opens the page itself. The entry is a step apart: nothing of it is
- * reported (listeners record only once the page itself is opened), and a refused entry
- * reads as `EMBED_ENTRY_FAILED`, never as Playwright's message, which quotes the link.
- * The gate already holds during the entry: a write is cut with the caller's rights too.
+ * of T2, made in memory for the caller. The browser opens it; the entry route sets the
+ * frame cookie and answers 303 to the page, so the same navigation loads the page,
+ * once. Nothing of the entry is reported: the listeners and the request budget start
+ * with the page's own document request, after the redirect, when the token has left the
+ * address. An entry that does not reach the page reads `EMBED_ENTRY_FAILED`, never
+ * Playwright's message, which quotes the link; a page that fails after a good entry
+ * reads `PAGE_LOAD_FAILED`. The gate holds from the start: a write is cut with the
+ * caller's rights too.
  *
  * Structurally typed against the minimal Playwright surface it drives, like the
  * capture engine (`screenshots/capture.ts`), so the unit tests use a scripted page.
@@ -91,11 +94,12 @@ export interface VerifyPage {
   on(event: "response", handler: (response: VerifyResponse) => void): void;
   on(event: "requestfailed", handler: (request: VerifyRequest) => void): void;
   on(event: "requestfinished", handler: (request: VerifyRequest) => void): void;
+  on(event: "request", handler: (request: VerifyRequest) => void): void;
   on(event: "dialog", handler: (dialog: { dismiss(): Promise<void> }) => void): void;
   mainFrame(): VerifyFrame;
   goto(
     url: string,
-    options: { waitUntil: "load" | "commit"; timeout: number },
+    options: { waitUntil: "load"; timeout: number },
   ): Promise<VerifyResponse | null>;
   waitForTimeout(ms: number): Promise<void>;
   title(): Promise<string>;
@@ -263,8 +267,12 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
   let bytes = 0;
   let httpStatus: number | null = null;
   let loaded = false;
-  /** Listeners record nothing before the page itself is opened (the entry is not seen). */
-  let observing = false;
+  /**
+   * Listeners and the budget count nothing before the page's own document is requested:
+   * the entry of VC2 is not seen. Without an entry, from the start.
+   */
+  let observing = !input.entryUrl;
+  /** VC2: the navigation never reached the page itself (refused, failed, elsewhere). */
   let entryFailed = false;
   /** The document answered: from then on the main frame keeps the page's origin. */
   let reached = false;
@@ -275,26 +283,6 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
     | "too_large"
     | "failed"
     | undefined;
-
-  let lastEntryStatus: number | null = null;
-  /**
-   * Open the entry link and wait for the page it redirects to: true once the frame
-   * session is set and the page answered 200 at its own address.
-   */
-  const enter = async (
-    page: VerifyPage,
-    entryUrl: string,
-    pageUrl: string,
-    timeLeft: () => number,
-  ): Promise<boolean> => {
-    try {
-      const landed = await page.goto(entryUrl, { waitUntil: "commit", timeout: timeLeft() });
-      lastEntryStatus = landed?.status() ?? null;
-      return lastEntryStatus === 200 && sameDocument(landed?.url() ?? "", pageUrl);
-    } catch {
-      return false;
-    }
-  };
 
   let launching: Promise<VerifyBrowser> | undefined;
   const drive = async () => {
@@ -369,6 +357,17 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       }
     };
     const isMainFrame = (request: VerifyRequest) => frameOf(request) === page.mainFrame();
+    // VC2: the entry's 303 led the main frame to the page itself; observe from here on.
+    page.on("request", (request) => {
+      if (
+        !observing &&
+        request.isNavigationRequest() &&
+        isMainFrame(request) &&
+        sameDocument(request.url(), input.url)
+      ) {
+        observing = true;
+      }
+    });
     const decide = (request: VerifyRequest): RequestDecision => {
       const host = hostOf(request.url());
       const frame = frameOf(request);
@@ -388,8 +387,9 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       ) {
         return { allow: false, reason: "navigation", host };
       }
-      requests++;
-      if (requests > limits.maxRequests || bytes > limits.maxBytes) {
+      // The entry request (VC2) is not the page's: it does not count in its budget.
+      if (observing) requests++;
+      if (observing && (requests > limits.maxRequests || bytes > limits.maxBytes)) {
         return { allow: false, reason: "budget", host };
       }
       return classifyRequest(allowed, { url: request.url(), method: request.method() });
@@ -412,21 +412,18 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       return socket.close().catch(() => {});
     });
 
-    if (input.entryUrl && !(await enter(page, input.entryUrl, input.url, remaining))) {
-      entryFailed = true;
-      httpStatus = lastEntryStatus;
-      title = await page.title().catch(() => "");
-      shot = await capture(page, limits, remaining);
-      return;
-    }
-    observing = true;
     try {
-      const response = await page.goto(input.url, { waitUntil: "load", timeout: remaining() });
+      const response = await page.goto(input.entryUrl ?? input.url, {
+        waitUntil: "load",
+        timeout: remaining(),
+      });
       httpStatus = response?.status() ?? null;
-      loaded = httpStatus === 200;
+      // With an entry, the page counts only once the navigation reached it.
+      loaded = httpStatus === 200 && observing;
     } catch {
       loaded = false;
     }
+    entryFailed = !observing;
     if (loaded) await page.waitForTimeout(limits.settleMs);
     title = await page.title().catch(() => "");
     shot = await capture(page, limits, remaining);
