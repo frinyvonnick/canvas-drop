@@ -115,6 +115,7 @@ jobs:
           cache-to: type=gha,scope=snotra-image,mode=max
           build-args: |
             SCREENSHOTS=${{ env.SCREENSHOTS }}
+            BUILD_COMMIT=${{ env.BUILD_COMMIT }}
 
       - name: Inspect image
         env:

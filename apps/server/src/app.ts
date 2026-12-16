@@ -344,7 +344,7 @@ export function buildApp(deps: BuildAppDeps): Hono<AppEnv> {
 
   // Public health check.
   app.get("/healthz", async (c) => {
-    const health = await checkHealth(deps.db);
+    const health = await checkHealth(deps.db, deps.config.buildCommit);
     return c.json(health, health.status === "ok" ? 200 : 503);
   });
 

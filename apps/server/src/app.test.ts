@@ -225,6 +225,34 @@ describe("buildApp", () => {
     });
   });
 
+  // Fork (snotra): /healthz says which commit the image was built from.
+  it("GET /healthz reports the build commit when BUILD_COMMIT is set", async () => {
+    client = await makeTestDb("sqlite");
+    const commit = "f74396498e516133efe381e5c4e93886e334bfcd";
+    const config = loadConfig({
+      CANVAS_DROP_AUTH_MODE: "dev",
+      CANVAS_DROP_DEV_USER_EMAIL: "mark@example.com",
+      BUILD_COMMIT: ` ${commit} `,
+    });
+    const res = await app(client, config).request("/healthz");
+    expect((await jsonOf<{ commit: unknown }>(res)).commit).toBe(commit);
+  });
+
+  it("GET /healthz reports commit: null when the build commit is unknown", async () => {
+    client = await makeTestDb("sqlite");
+    for (const BUILD_COMMIT of [undefined, "", "   "]) {
+      const config = loadConfig({
+        CANVAS_DROP_AUTH_MODE: "dev",
+        CANVAS_DROP_DEV_USER_EMAIL: "mark@example.com",
+        BUILD_COMMIT,
+      });
+      const res = await app(client, config).request("/healthz");
+      const body = await jsonOf<Record<string, unknown>>(res);
+      expect(body).toHaveProperty("commit");
+      expect(body.commit).toBeNull();
+    }
+  });
+
   it("GET /welcome serves the public landing page (always-on, pre-gateway)", async () => {
     client = await makeTestDb("sqlite");
     const res = await app(client).request("/welcome");

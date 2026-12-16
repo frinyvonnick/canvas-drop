@@ -346,6 +346,9 @@ const rawSchema = z
     // Error tracking (optional, off unless configured)
     CANVAS_DROP_SENTRY_DSN: z.string().optional(),
 
+    // Fork (snotra): the commit the image was built from, baked in by the Dockerfile.
+    BUILD_COMMIT: z.string().optional(),
+
     // Fork (snotra): canvas-drop writes the whole page policy itself (embed-env.ts).
     CANVAS_DROP_PAGE_CSP: z.string().optional(),
     CANVAS_DROP_EMBED_SECRET: z.string().optional(),
@@ -766,6 +769,9 @@ const rawSchema = z
       },
 
       sentryDsn: r.CANVAS_DROP_SENTRY_DSN,
+
+      // Fork (snotra): reported by /healthz; null when the build did not say.
+      buildCommit: r.BUILD_COMMIT?.trim() || null,
 
       // Fork (snotra): page policy (T1) and signed embed link (T2).
       pageCsp: r.CANVAS_DROP_PAGE_CSP?.trim() ? r.CANVAS_DROP_PAGE_CSP : undefined,

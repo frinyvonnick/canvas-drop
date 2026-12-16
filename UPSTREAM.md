@@ -106,6 +106,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `73bb87a` fix(verify): cut every platform path of a page host, decoded (V2 review)
 - `5942577` test(snotra): keep git merge messages out of the pre-push output
 - `31808df` ci(snotra): build the Snotra canvas-drop image on push to snotra
+- `94a543b` feat(snotra): report the build commit in /healthz
 
 ## 3. QA
 
@@ -674,3 +675,11 @@ Commit : `31808df` — Test : aucun
 - Alors il échoue en citant l'erreur, sans construire ni publier
 
 Commit : `31808df` — Test : aucun
+
+#### Scénario : /healthz dit quel commit est servi
+
+- Étant donné une image construite avec `--build-arg BUILD_COMMIT=<sha>`, comme le fait le workflow
+- Quand on lit `/healthz` sur un conteneur de cette image
+- Alors la réponse porte `commit` à ce sha ; construite sans `BUILD_COMMIT` (ou avec une valeur vide), elle porte `commit: null`, jamais un commit inventé
+
+Commit : `94a543b` — Test : [`apps/server/src/app.test.ts`](apps/server/src/app.test.ts) (« GET /healthz reports the build commit when BUILD_COMMIT is set » ; « GET /healthz reports commit: null when the build commit is unknown »)
