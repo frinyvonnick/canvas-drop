@@ -1,0 +1,131 @@
+name: Snotra image
+
+# Builds the canvas-drop image (the root Dockerfile) from the `snotra` branch of
+# this fork, and pushes it to ghcr.io/<owner>/canvas-drop. Modelled on the
+# snotra-image.yml of Snotra's LibreChat fork: one architecture (the Coolify
+# server is amd64), GHCR only, GITHUB_TOKEN only.
+#
+# One tag, never rewritten: snotra-<12-char sha>, e.g. snotra-0123456789ab.
+# Upstream publishes no version tag, so the tag carries none. Snotra pins this
+# tag in the image it deploys.
+#
+# Never runs on pull requests: a PR build would get a token able to push.
+
+on:
+  push:
+    branches:
+      - snotra
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: snotra-image
+  cancel-in-progress: false
+
+env:
+  # Build argument of the Dockerfile: 1 installs Chromium, 0 leaves it out. The
+  # Dockerfile defaults to 0, but Snotra's production needs Chromium: verify_canvas
+  # refuses to start without it (CANVAS_DROP_VERIFY=on), and so do screenshots.
+  SCREENSHOTS: "1"
+
+jobs:
+  build:
+    name: Build and push canvas-drop (amd64)
+    # A manual run from another branch would publish an image Snotra never reviewed.
+    if: github.ref == 'refs/heads/snotra'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Registry names must be lowercase, and the repository owner is not guaranteed to be.
+      - name: Compute build metadata
+        run: |
+          set -euo pipefail
+          if [[ "$SCREENSHOTS" != "0" && "$SCREENSHOTS" != "1" ]]; then
+            echo "::error::SCREENSHOTS must be 0 or 1: $SCREENSHOTS"
+            exit 1
+          fi
+          printf 'GHCR_IMAGE=ghcr.io/%s/canvas-drop\n' "${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+          printf 'IMAGE_TAG=snotra-%s\n' "${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+          printf 'BUILD_COMMIT=%s\n' "$GITHUB_SHA" >> "$GITHUB_ENV"
+
+      # A tag is never rewritten: a second run on the same commit stops here. Only an
+      # explicit absence lets the build go on: the registry says the tag or the package
+      # is unknown, or, when it refuses access (403, denied), the GitHub API answers 404
+      # for the package (its first run). Any other error stops the run rather than risk
+      # a rewrite.
+      - name: Refuse an existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if inspect_output=$(docker buildx imagetools inspect "${GHCR_IMAGE}:${IMAGE_TAG}" 2>&1); then
+            echo "::error::${GHCR_IMAGE}:${IMAGE_TAG} already exists; tags are never rewritten."
+            exit 1
+          fi
+          if grep -qiE 'not found|manifest unknown|name unknown' <<< "$inspect_output"; then
+            echo "${GHCR_IMAGE}:${IMAGE_TAG} does not exist yet."
+            exit 0
+          fi
+          if ! grep -qiE '403|denied' <<< "$inspect_output"; then
+            echo "::error::Could not tell whether ${GHCR_IMAGE}:${IMAGE_TAG} exists: ${inspect_output}"
+            exit 1
+          fi
+          package_path="/users/${GITHUB_REPOSITORY_OWNER}/packages/container/${GHCR_IMAGE##*/}"
+          api_output=$(gh api --include "$package_path" 2>&1 || true)
+          api_status=$(sed -n '1s|^HTTP/[0-9.]* \([0-9][0-9]*\).*|\1|p' <<< "$api_output")
+          if [[ "$api_status" != "404" ]]; then
+            echo "::error::The registry refused access and the GitHub API answered ${api_status:-no status} for ${package_path}: ${inspect_output}"
+            exit 1
+          fi
+          echo "${GHCR_IMAGE} has no package yet (GitHub API: 404); its first tag is ${IMAGE_TAG}."
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.GHCR_IMAGE }}:${{ env.IMAGE_TAG }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.BUILD_COMMIT }}
+          cache-from: type=gha,scope=snotra-image
+          cache-to: type=gha,scope=snotra-image,mode=max
+          build-args: |
+            SCREENSHOTS=${{ env.SCREENSHOTS }}
+
+      - name: Inspect image
+        env:
+          BUILD_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          echo "Pushed ${GHCR_IMAGE}:${IMAGE_TAG} (${BUILD_DIGEST})"
+          docker buildx imagetools inspect "${GHCR_IMAGE}:${IMAGE_TAG}"
+          # The same check canvas-drop runs at startup when CANVAS_DROP_VERIFY=on: a
+          # missing Chromium fails the run.
+          if [[ "$SCREENSHOTS" == "1" ]]; then
+            docker run --rm --entrypoint node "${GHCR_IMAGE}@${BUILD_DIGEST}" -e \
+              "const p=require('playwright').chromium.executablePath(); const ok=require('fs').existsSync(p); console.log((ok?'Chromium present: ':'Chromium missing: ')+p); process.exit(ok?0:1)"
+          fi
