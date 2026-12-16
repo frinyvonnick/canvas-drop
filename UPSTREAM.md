@@ -107,6 +107,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `5942577` test(snotra): keep git merge messages out of the pre-push output
 - `31808df` ci(snotra): build the Snotra canvas-drop image on push to snotra
 - `94a543b` feat(snotra): report the build commit in /healthz
+- `e7bcaa3` fix(snotra): accept only a full sha as the build commit and check it in the image
 
 ## 3. QA
 
@@ -678,8 +679,16 @@ Commit : `31808df` — Test : aucun
 
 #### Scénario : /healthz dit quel commit est servi
 
-- Étant donné une image construite avec `--build-arg BUILD_COMMIT=<sha>`, comme le fait le workflow
-- Quand on lit `/healthz` sur un conteneur de cette image
-- Alors la réponse porte `commit` à ce sha ; construite sans `BUILD_COMMIT` (ou avec une valeur vide), elle porte `commit: null`, jamais un commit inventé
+- Étant donné une image construite avec `--build-arg BUILD_COMMIT=<sha>`, comme le fait le workflow, sans variable `BUILD_COMMIT` posée à l'exécution
+- Quand on lit `/healthz` sur un conteneur de cette image, même quand la base ne répond pas (503)
+- Alors la réponse porte `commit` à ce sha ; construite sans `BUILD_COMMIT`, ou avec une valeur qui n'est pas un sha complet de 40 caractères hexadécimaux, elle porte `commit: null`, jamais un commit inventé
 
-Commit : `94a543b` — Test : [`apps/server/src/app.test.ts`](apps/server/src/app.test.ts) (« GET /healthz reports the build commit when BUILD_COMMIT is set » ; « GET /healthz reports commit: null when the build commit is unknown »)
+Commit : `94a543b`, `e7bcaa3` — Test : côté serveur seulement, [`apps/server/src/app.test.ts`](apps/server/src/app.test.ts) (« GET /healthz reports the build commit when BUILD_COMMIT is set » ; « GET /healthz reports commit: null when the build commit is unknown » ; « GET /healthz keeps the build commit when the DB ping fails ») ; chaîne workflow → `Dockerfile` : aucun test (seule preuve : l'exécution sur GitHub)
+
+#### Scénario : l'image publiée porte le commit construit
+
+- Étant donné le workflow, qui passe `BUILD_COMMIT` à la construction
+- Quand l'image vient d'être publiée
+- Alors le workflow lit `BUILD_COMMIT` dans l'image désignée par son digest ; s'il diffère du commit construit, le workflow échoue
+
+Commit : `e7bcaa3` — Test : étape « Inspect image » de [`.github/workflows/snotra-image.yml`](.github/workflows/snotra-image.yml) (sur GitHub seulement)
