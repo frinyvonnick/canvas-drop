@@ -77,6 +77,11 @@ ENV CANVAS_DROP_STORAGE_PATH=/data/storage
 ENV CANVAS_DROP_SQLITE_PATH=/data/canvasdrop.db
 VOLUME /data
 
+# Fork (snotra): the commit the image is built from, reported by /healthz. Empty
+# when the build does not pass it; /healthz then says `commit: null`.
+ARG BUILD_COMMIT=
+ENV BUILD_COMMIT=${BUILD_COMMIT}
+
 EXPOSE 3000
 
 # /healthz pings the DB and returns 503 until it is reachable — give Postgres time
