@@ -770,8 +770,8 @@ const rawSchema = z
 
       sentryDsn: r.CANVAS_DROP_SENTRY_DSN,
 
-      // Fork (snotra): reported by /healthz; null when the build did not say.
-      buildCommit: r.BUILD_COMMIT?.trim() || null,
+      // Fork (snotra): reported by /healthz; null unless the build gave a full sha.
+      buildCommit: buildCommitOf(r.BUILD_COMMIT),
 
       // Fork (snotra): page policy (T1) and signed embed link (T2).
       pageCsp: r.CANVAS_DROP_PAGE_CSP?.trim() ? r.CANVAS_DROP_PAGE_CSP : undefined,
@@ -783,6 +783,12 @@ const rawSchema = z
       },
     };
   });
+
+/** Fork (snotra): only a full 40-character git sha; anything else reads as unknown. */
+function buildCommitOf(raw: string | undefined): string | null {
+  const commit = raw?.trim() ?? "";
+  return /^[0-9a-f]{40}$/.test(commit) ? commit : null;
+}
 
 /** Fork (snotra): a blank embed secret reads as unset (integration off). */
 function embedSecretOf(raw: string | undefined): string | undefined {

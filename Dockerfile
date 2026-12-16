@@ -79,6 +79,8 @@ VOLUME /data
 
 # Fork (snotra): the commit the image is built from, reported by /healthz. Empty
 # when the build does not pass it; /healthz then says `commit: null`.
+# Never set a BUILD_COMMIT variable at run time (Coolify, compose, `docker run -e`):
+# it would mask the value baked here, and /healthz would report it instead.
 ARG BUILD_COMMIT=
 ENV BUILD_COMMIT=${BUILD_COMMIT}
 

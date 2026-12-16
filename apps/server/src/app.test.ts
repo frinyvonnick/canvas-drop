@@ -240,7 +240,15 @@ describe("buildApp", () => {
 
   it("GET /healthz reports commit: null when the build commit is unknown", async () => {
     client = await makeTestDb("sqlite");
-    for (const BUILD_COMMIT of [undefined, "", "   "]) {
+    for (const BUILD_COMMIT of [
+      undefined,
+      "",
+      "   ",
+      "unknown",
+      "f743964",
+      "F74396498E516133EFE381E5C4E93886E334BFCD",
+      "f74396498e516133efe381e5c4e93886e334bfcd0",
+    ]) {
       const config = loadConfig({
         CANVAS_DROP_AUTH_MODE: "dev",
         CANVAS_DROP_DEV_USER_EMAIL: "mark@example.com",
@@ -251,6 +259,24 @@ describe("buildApp", () => {
       expect(body).toHaveProperty("commit");
       expect(body.commit).toBeNull();
     }
+  });
+
+  it("GET /healthz keeps the build commit when the DB ping fails", async () => {
+    client = await makeTestDb("sqlite");
+    await client.close(); // closing the underlying handle makes the ping throw
+    const commit = "f74396498e516133efe381e5c4e93886e334bfcd";
+    const config = loadConfig({
+      CANVAS_DROP_AUTH_MODE: "dev",
+      CANVAS_DROP_DEV_USER_EMAIL: "mark@example.com",
+      BUILD_COMMIT: commit,
+    });
+    const res = await app(client, config).request("/healthz");
+    expect(res.status).toBe(503);
+    expect(await jsonOf<{ status: string; commit: unknown }>(res)).toMatchObject({
+      status: "degraded",
+      commit,
+    });
+    client = await makeTestDb("sqlite"); // replace so afterEach close() is safe
   });
 
   it("GET /welcome serves the public landing page (always-on, pre-gateway)", async () => {
