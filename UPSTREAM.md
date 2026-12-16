@@ -33,6 +33,9 @@ suit celle de l'origine, rend ce commit.
 La branche `main` du fork suit celle de l'origine : c'est elle que le contrôle lit
 (`origin/main`) pour savoir qu'une base vient de l'origine.
 
+L'image Docker tirée de cette branche, et son étiquette `snotra-<sha>`, sont décrites en tête
+de [`.github/workflows/snotra-image.yml`](.github/workflows/snotra-image.yml).
+
 ### Remonter vers une nouvelle version d'origine
 
 1. Mettre la branche `main` du fork à jour avec celle de l'origine (geste d'Yvonnick :
@@ -102,13 +105,15 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `bc4ae71` feat(snotra): turn the fork's pre-push hook on at pnpm install
 - `73bb87a` fix(verify): cut every platform path of a page host, decoded (V2 review)
 - `5942577` test(snotra): keep git merge messages out of the pre-push output
+- `31808df` ci(snotra): build the Snotra canvas-drop image on push to snotra
 
 ## 3. QA
 
 Une « Fonctionnalité » par ajout visible. Chaque « Scénario » se lit de l'extérieur : ce que
-voit le visiteur d'une page, ce que reçoit l'appelant d'un outil MCP, ou ce que fait le
-serveur au démarrage. Sous chaque scénario, le ou les commits qui y répondent et le test qui
-le prouve, nommé entre « ». « Test : aucun » marque un trou à combler.
+voit le visiteur d'une page, ce que reçoit l'appelant d'un outil MCP, ce que fait le
+serveur au démarrage, ou ce que publie la CI. Sous chaque scénario, le ou les commits qui y
+répondent et le test qui le prouve, nommé entre « ». « Test : aucun » marque un trou à
+combler.
 
 Les tests en vrai Chromium (`*.integration.test.ts`) ne tournent qu'à la demande, avec
 `CANVAS_DROP_TEST_SCREENSHOTS=1` (commande dans [`SNOTRA.md`](SNOTRA.md), § « Les tests »).
@@ -635,3 +640,37 @@ Commit : `5942577` — Test : aucun (mesuré à la main : `grep -c "Automatic me
 - Alors le script `prepare` pose `core.hooksPath .githooks` ; sans dépôt git (construction Docker), il le dit et réussit ; si git refuse, l'installation échoue
 
 Commit : `bc4ae71` — Test : [`scripts/install-snotra-hooks.test.mjs`](scripts/install-snotra-hooks.test.mjs) (« is the root package's prepare script » ; « points git at .githooks in a git checkout » ; « says so and succeeds where there is no git checkout (a Docker build) » ; « fails, without hiding it, when git refuses the setting »)
+
+### Fonctionnalité : l'image Docker de la branche `snotra`
+
+#### Scénario : un push publie une étiquette neuve
+
+- Étant donné un push sur la branche `snotra`
+- Quand le workflow « Snotra image » tourne
+- Alors l'image `ghcr.io/frinyvonnick/canvas-drop:snotra-<12 caractères du sha>` est publiée, construite depuis le `Dockerfile`
+
+Commit : `31808df` — Test : aucun (seule preuve : l'exécution sur GitHub)
+
+#### Scénario : l'image contient Chromium
+
+- Étant donné le workflow, qui construit avec `SCREENSHOTS` à `1` comme la production
+- Quand l'image vient d'être publiée
+- Alors le workflow lance l'image et vérifie que le Chromium de Playwright y est, comme `verify_canvas` au démarrage ; s'il manque, le workflow échoue
+
+Commit : `31808df` — Test : étape « Inspect image » de [`.github/workflows/snotra-image.yml`](.github/workflows/snotra-image.yml) (sur GitHub seulement)
+
+#### Scénario : une étiquette ne se réécrit jamais
+
+- Étant donné une étiquette déjà publiée pour ce commit
+- Quand le workflow tourne à nouveau
+- Alors il échoue avant de construire, et l'étiquette reste celle d'avant
+
+Commit : `31808df` — Test : aucun
+
+#### Scénario : une erreur de lecture du registre arrête le workflow
+
+- Étant donné un registre qui ne répond pas clairement que l'étiquette est absente (réseau, limite de débit, accès refusé)
+- Quand le workflow vérifie l'étiquette avant de construire
+- Alors il échoue en citant l'erreur, sans construire ni publier
+
+Commit : `31808df` — Test : aucun
