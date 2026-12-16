@@ -124,6 +124,14 @@ jobs:
           set -euo pipefail
           echo "Pushed ${GHCR_IMAGE}:${IMAGE_TAG} (${BUILD_DIGEST})"
           docker buildx imagetools inspect "${GHCR_IMAGE}:${IMAGE_TAG}"
+          # /healthz reports the BUILD_COMMIT baked in the image: it must be this commit.
+          image_commit=$(docker run --rm --entrypoint node "${GHCR_IMAGE}@${BUILD_DIGEST}" -e \
+            "process.stdout.write(process.env.BUILD_COMMIT ?? '')")
+          if [[ "$image_commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::The image carries BUILD_COMMIT '${image_commit}', not ${GITHUB_SHA}."
+            exit 1
+          fi
+          echo "BUILD_COMMIT in the image: ${image_commit}"
           # The same check canvas-drop runs at startup when CANVAS_DROP_VERIFY=on: a
           # missing Chromium fails the run.
           if [[ "$SCREENSHOTS" == "1" ]]; then
