@@ -108,6 +108,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `31808df` ci(snotra): build the Snotra canvas-drop image on push to snotra
 - `94a543b` feat(snotra): report the build commit in /healthz
 - `e7bcaa3` fix(snotra): accept only a full sha as the build commit and check it in the image
+- `e7f2c52` fix(snotra): read only a clear absence from the registry and test the tag refusal
 
 ## 3. QA
 
@@ -667,15 +668,15 @@ Commit : `31808df` — Test : étape « Inspect image » de [`.github/workflows/
 - Quand le workflow tourne à nouveau
 - Alors il échoue avant de construire, et l'étiquette reste celle d'avant
 
-Commit : `31808df` — Test : aucun
+Commit : `31808df` — Test : [`.github/workflows/tests/refuse-existing-tag.sh`](.github/workflows/tests/refuse-existing-tag.sh) (« the tag exists »)
 
 #### Scénario : une erreur de lecture du registre arrête le workflow
 
-- Étant donné un registre qui ne répond pas clairement que l'étiquette est absente (réseau, limite de débit, accès refusé)
+- Étant donné un registre qui ne répond pas clairement que l'étiquette est absente (réseau, limite de débit, accès refusé alors que l'API GitHub ne répond pas 404 pour le paquet, ou `docker` ou `gh` absent)
 - Quand le workflow vérifie l'étiquette avant de construire
-- Alors il échoue en citant l'erreur, sans construire ni publier
+- Alors il échoue en citant la première ligne de l'erreur, sans construire ni publier
 
-Commit : `31808df` — Test : aucun
+Commit : `31808df`, `e7f2c52` — Test : [`.github/workflows/tests/refuse-existing-tag.sh`](.github/workflows/tests/refuse-existing-tag.sh) (« docker is absent » ; « another thing is not found » ; « 403 then API 200 » ; « 403 and gh is absent » ; « 403 only inside the tag, on a 500 » ; « a second output line reads as a workflow command » ; « network error »), qui joue l'étape lue dans le workflow avec de faux `docker` et `gh`
 
 #### Scénario : /healthz dit quel commit est servi
 
