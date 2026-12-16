@@ -82,19 +82,25 @@ jobs:
             echo "::error::${GHCR_IMAGE}:${IMAGE_TAG} already exists; tags are never rewritten."
             exit 1
           fi
-          if grep -qiE 'not found|manifest unknown|name unknown' <<< "$inspect_output"; then
+          # Only the first line of the registry answer is shown: a later line could read
+          # as a workflow command.
+          inspect_first_line=$(head -n1 <<< "$inspect_output")
+          if grep -qF "${GHCR_IMAGE}:${IMAGE_TAG}: not found" <<< "$inspect_output" ||
+            grep -qiE 'manifest unknown|name unknown' <<< "$inspect_output"; then
             echo "${GHCR_IMAGE}:${IMAGE_TAG} does not exist yet."
             exit 0
           fi
-          if ! grep -qiE '403|denied' <<< "$inspect_output"; then
-            echo "::error::Could not tell whether ${GHCR_IMAGE}:${IMAGE_TAG} exists: ${inspect_output}"
+          if ! grep -qiE '403 Forbidden|denied' <<< "$inspect_output"; then
+            echo "::error::Could not tell whether ${GHCR_IMAGE}:${IMAGE_TAG} exists: ${inspect_first_line}"
             exit 1
           fi
+          # /users/ assumes the fork belongs to a personal account; under an organization
+          # this path answers 404 and must become /orgs/.
           package_path="/users/${GITHUB_REPOSITORY_OWNER}/packages/container/${GHCR_IMAGE##*/}"
           api_output=$(gh api --include "$package_path" 2>&1 || true)
           api_status=$(sed -n '1s|^HTTP/[0-9.]* \([0-9][0-9]*\).*|\1|p' <<< "$api_output")
           if [[ "$api_status" != "404" ]]; then
-            echo "::error::The registry refused access and the GitHub API answered ${api_status:-no status} for ${package_path}: ${inspect_output}"
+            echo "::error::The registry refused access and the GitHub API answered ${api_status:-no status} for ${package_path}: ${inspect_first_line}"
             exit 1
           fi
           echo "${GHCR_IMAGE} has no package yet (GitHub API: 404); its first tag is ${IMAGE_TAG}."
