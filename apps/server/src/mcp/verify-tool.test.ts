@@ -1,5 +1,6 @@
 import { loadConfig } from "@canvas-drop/shared";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { pino } from "pino";
 import { afterEach, describe, expect, it } from "vitest";
 import { canvasUrl } from "../canvas/url.js";
 import type { DbClient } from "../db/factory.js";
@@ -330,6 +331,31 @@ describe.each(DIALECTS)("verify_canvas (fork VC1) [%s]", (dialect) => {
     const page = await publish("nochrome", "public_link");
     expect(text(await call(await connect(owner.id), page.id))).toMatch(/^VERIFY_UNAVAILABLE:/);
     expect(runtime.acquire()).toBeTypeOf("function");
+  });
+
+  it("logs why the browser did not start, and answers only the generic error", async () => {
+    client = await makeTestDb(dialect);
+    const lines: Array<Record<string, unknown>> = [];
+    const log = pino({ level: "info" }, { write: (s: string) => lines.push(JSON.parse(s)) });
+    installVerifyRuntime(
+      createVerifyRuntime({
+        baseUrl: "https://canvases.example.com",
+        verify: loadConfig({ CANVAS_DROP_VERIFY: "on" }).verify,
+        launch: () =>
+          Promise.reject(new Error("No usable sandbox! at /home/someone/.cache/chrome")),
+      }),
+    );
+    const { h, publish, owner } = await setup(client);
+    const page = await publish("nosandbox", "public_link");
+    const answer = text(await call(await connectMcp(h, { userId: owner.id }, { log }), page.id));
+    expect(answer).toBe("VERIFY_UNAVAILABLE: the verification browser could not start");
+    const logged = lines.filter((line) => line.level === 50);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatchObject({
+      canvasId: page.id,
+      cause: { name: "Error", message: "No usable sandbox! at <path>" },
+    });
+    expect(JSON.stringify(lines)).not.toMatch(/someone|stack/);
   });
 
   it("never lets an entry address nor a cdl1 token out, errors and audit included", async () => {

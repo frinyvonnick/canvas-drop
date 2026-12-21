@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { isAnonymouslyPublic, resolvePublicLinkEnabled } from "../canvas/authorization.js";
 import { canvasUrl } from "../canvas/url.js";
 import { embedEnabled } from "../embed/frame-session.js";
-import { VerifyLaunchError } from "../verify/run.js";
+import { launchFailureSummary, VerifyLaunchError } from "../verify/run.js";
 import { installedVerifyRuntime, type VerifyRuntime } from "../verify/runtime.js";
 import { stepsOverCaps } from "../verify/steps.js";
 import { makeEmbedLink } from "./embed-tool.js";
@@ -45,7 +45,7 @@ export function verifyToolsHidden(): number {
 
 export type VerifyToolDeps = Pick<
   McpToolDeps,
-  "config" | "canvases" | "versions" | "audit" | "publicLinksEnabled"
+  "config" | "canvases" | "versions" | "audit" | "log" | "publicLinksEnabled"
 >;
 
 export function registerVerifyTool(
@@ -126,6 +126,11 @@ export function registerVerifyTool(
       };
     } catch (error) {
       if (error instanceof VerifyLaunchError) {
+        // The cause goes to the server log only; the caller gets the generic answer.
+        deps.log.error(
+          { canvasId: canvas.id, cause: launchFailureSummary(error) },
+          "verify_canvas: the verification browser could not start",
+        );
         return fail("VERIFY_UNAVAILABLE: the verification browser could not start");
       }
       throw error;

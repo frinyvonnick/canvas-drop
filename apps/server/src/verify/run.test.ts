@@ -2,7 +2,12 @@ import { loadConfig, type VerifyLimits } from "@canvas-drop/shared";
 import { describe, expect, it } from "vitest";
 import { allowedHostsFor } from "./network-gate.js";
 import { verifyReportSchema } from "./output.js";
-import { runVerify, VerifyLaunchError } from "./run.js";
+import {
+  launchFailureSummary,
+  runVerify,
+  VERIFY_LAUNCH_CAUSE_MAX_CHARS,
+  VerifyLaunchError,
+} from "./run.js";
 import type { VerifyStep } from "./steps.js";
 import { fakeBrowser, jpeg, type Scene } from "./testing.js";
 
@@ -362,6 +367,59 @@ describe("runVerify — browser launch", () => {
         limits: defaults,
       }),
     ).rejects.toBeInstanceOf(VerifyLaunchError);
+  });
+
+  it("keeps what the browser said as the cause of the launch error", async () => {
+    const original = new Error("no chromium");
+    const error = await runVerify({
+      url: PAGE,
+      launch: () => Promise.reject(original),
+      allowed,
+      limits: defaults,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(VerifyLaunchError);
+    expect((error as VerifyLaunchError).cause).toBe(original);
+  });
+});
+
+describe("launchFailureSummary — what the server log may show", () => {
+  it("keeps the name and the message of the cause, nothing else", () => {
+    const cause = Object.assign(new Error("No usable sandbox!"), { name: "LaunchError", extra: 1 });
+    expect(launchFailureSummary(new VerifyLaunchError({ cause }))).toEqual({
+      name: "LaunchError",
+      message: "No usable sandbox!",
+    });
+  });
+
+  it("hides file paths, Unix and Windows, but keeps a web address", () => {
+    const cause = new Error(
+      "browserType.launch: Executable doesn't exist at /home/someone/.cache/chrome\n" +
+        "spawn C:\\Users\\someone\\chrome.exe ENOENT; see https://chromium.googlesource.com/x/y.md",
+    );
+    const { message } = launchFailureSummary(new VerifyLaunchError({ cause }));
+    expect(message).not.toMatch(/someone/);
+    expect(message).toMatch(/<path>/);
+    expect(message).toMatch(/https:\/\/chromium\.googlesource\.com\/x\/y\.md/);
+  });
+
+  it("cuts a long message and a long name", () => {
+    const cause = Object.assign(new Error("x".repeat(VERIFY_LAUNCH_CAUSE_MAX_CHARS * 2)), {
+      name: "N".repeat(VERIFY_LAUNCH_CAUSE_MAX_CHARS * 2),
+    });
+    const summary = launchFailureSummary(new VerifyLaunchError({ cause }));
+    expect(summary.message.length).toBeLessThanOrEqual(VERIFY_LAUNCH_CAUSE_MAX_CHARS + 1);
+    expect(summary.name.length).toBeLessThanOrEqual(VERIFY_LAUNCH_CAUSE_MAX_CHARS + 1);
+  });
+
+  it("reads a cause that is not an Error, and no cause at all", () => {
+    expect(launchFailureSummary(new VerifyLaunchError({ cause: "boom" }))).toEqual({
+      name: "unknown",
+      message: "boom",
+    });
+    expect(launchFailureSummary(new VerifyLaunchError())).toEqual({
+      name: "unknown",
+      message: "",
+    });
   });
 });
 
