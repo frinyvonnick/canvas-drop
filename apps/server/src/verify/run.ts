@@ -155,9 +155,33 @@ export interface VerifyBrowser {
 /** The browser did not start: a fault of the instance, never of the page. */
 export class VerifyLaunchError extends Error {
   override name = "VerifyLaunchError";
-  constructor() {
-    super("the verification browser could not start");
+  /** `cause`: what the browser launch rejected with, for the server log only. */
+  constructor(options?: { cause?: unknown }) {
+    super("the verification browser could not start", options);
   }
+}
+
+/** The longest name or message of a launch failure the server log keeps. */
+export const VERIFY_LAUNCH_CAUSE_MAX_CHARS = 1_000;
+/** An absolute file path, Unix or Windows, that starts a word: never a web address. */
+const FILE_PATH = /(^|[\s'"(=])(?:[A-Za-z]:[\\/]|\/)[^\s'")]*/g;
+
+function cut(text: string): string {
+  return text.length > VERIFY_LAUNCH_CAUSE_MAX_CHARS
+    ? `${text.slice(0, VERIFY_LAUNCH_CAUSE_MAX_CHARS)}…`
+    : text;
+}
+
+/**
+ * Fork (snotra): why the browser did not start, fit for the server log. The name and the
+ * message of the cause only (never its stack nor other fields), file paths hidden, both cut.
+ * A launch opens no page, so its message carries no page data.
+ */
+export function launchFailureSummary(error: VerifyLaunchError): { name: string; message: string } {
+  const cause = error.cause;
+  const name = cause instanceof Error ? cause.name : "unknown";
+  const message = cause instanceof Error ? cause.message : cause === undefined ? "" : String(cause);
+  return { name: cut(name), message: cut(message.replace(FILE_PATH, "$1<path>")) };
 }
 
 export interface VerifyInput {
@@ -553,15 +577,19 @@ export async function runVerify(input: VerifyInput): Promise<VerifyRunResult> {
       (browser) => browser.close().catch(() => {}),
       () => {},
     );
+    let launchFailure: unknown;
     const launched = await within(
       opened.then(
         () => "launched" as const,
-        () => "failed" as const,
+        (error: unknown) => {
+          launchFailure = error;
+          return "failed" as const;
+        },
       ),
       closeWait,
       "pending" as const,
     );
-    if (launched === "failed") throw new VerifyLaunchError();
+    if (launched === "failed") throw new VerifyLaunchError({ cause: launchFailure });
     await within(closed, closeWait, undefined);
   }
 

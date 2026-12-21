@@ -109,6 +109,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `94a543b` feat(snotra): report the build commit in /healthz
 - `e7bcaa3` fix(snotra): accept only a full sha as the build commit and check it in the image
 - `e7f2c52` fix(snotra): read only a clear absence from the registry and test the tag refusal
+- `a4a734a` fix(verify): log why the verification browser did not start
 
 ## 3. QA
 
@@ -379,6 +380,14 @@ Commit : `650aad7`, `4014285`, `f615853` — Test : [`apps/server/src/verify/run
 - Alors la place reste prise jusqu'à la fermeture réelle du navigateur, et se libère même quand le lancement échoue, avec une erreur nommée
 
 Commit : `6458ff3`, `2a1f7e6`, `5aa5932` — Test : [`apps/server/src/mcp/verify-tool.test.ts`](apps/server/src/mcp/verify-tool.test.ts) (« keeps its slot until the browser is really closed, after the answer » ; « releases its slot even when the browser cannot start, with a named error ») ; [`apps/server/src/verify/runtime.test.ts`](apps/server/src/verify/runtime.test.ts) (« hands out VERIFY_CONCURRENCY slots, then none until one is released ») ; [`apps/server/src/verify/run.test.ts`](apps/server/src/verify/run.test.ts) (« hands back `closed`, settled only once the browser is really closed » ; « throws a named error when the browser cannot start, instead of blaming the page »)
+
+#### Scénario : pourquoi Chromium n'a pas démarré
+
+- Étant donné un Chromium qui ne démarre pas (bac à sable refusé, exécutable absent)
+- Quand une personne appelle `verify_canvas`
+- Alors elle reçoit `VERIFY_UNAVAILABLE: the verification browser could not start`, sans rien de plus ; le journal du serveur porte une ligne de niveau erreur avec le nom et le message de l'erreur de lancement, chemins de fichiers remplacés par `<path>`, coupés, sans la pile
+
+Commit : `a4a734a` — Test : [`apps/server/src/mcp/verify-tool.test.ts`](apps/server/src/mcp/verify-tool.test.ts) (« logs why the browser did not start, and answers only the generic error ») ; [`apps/server/src/verify/run.test.ts`](apps/server/src/verify/run.test.ts) (« keeps what the browser said as the cause of the launch error » ; « keeps the name and the message of the cause, nothing else » ; « hides file paths, Unix and Windows, but keeps a web address » ; « cuts a long message and a long name » ; « reads a cause that is not an Error, and no cause at all »)
 
 #### Scénario : le démarrage
 

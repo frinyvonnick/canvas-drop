@@ -315,6 +315,8 @@ export function scenarioConfig(extra: Record<string, string> = {}): Config {
 export async function connectMcp(
   h: Harness,
   caller: { userId: string; isAdmin?: boolean; orgIds?: Set<string>; tenancyActive?: boolean },
+  // fork (snotra): `log`, to read what the MCP tools log.
+  opts: { log?: typeof silent } = {},
 ): Promise<McpClient> {
   const { config, repos, storage, engine, audit } = h;
   const teams = teamsRepository(h.client);
@@ -377,7 +379,7 @@ export async function connectMcp(
       files: repos.files,
       aiUsage: repos.aiUsage,
       audit,
-      log: silent,
+      log: opts.log ?? silent,
       screenshots: repos.screenshots,
       screenshotsEnabled: () => Promise.resolve(false),
     },

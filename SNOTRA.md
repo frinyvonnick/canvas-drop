@@ -137,7 +137,7 @@ adresse perd sa requête et son fragment, et l'adresse d'entrée de T2 comme les
 | `PRIVATE_NEEDS_EMBED:` | page qu'un visiteur anonyme ne peut pas ouvrir (restreinte, organisation, mot de passe, partage expiré, lien public hors service), quand l'intégration de T2 est coupée. Configurée, une telle page s'ouvre avec les droits de l'appelant (VC2) |
 | `STEPS_REFUSED:` | gestes au-delà d'un plafond de la configuration : trop de gestes, `wait` trop long, `value` trop longue (V2). Un geste mal formé (sélecteur CSS, champ inconnu, touche hors liste, rôle hors liste) est refusé par le schéma d'entrée. Dans les deux cas, avant d'ouvrir le navigateur |
 | `VERIFY_BUSY:` | une autre vérification tourne déjà |
-| `VERIFY_UNAVAILABLE:` | Chromium n'a pas démarré |
+| `VERIFY_UNAVAILABLE:` | Chromium n'a pas démarré. La raison va au journal du serveur seulement, niveau erreur, message `verify_canvas: the verification browser could not start` : champ `cause` avec le nom et le message de l'erreur de lancement, chemins de fichiers remplacés par `<path>`, coupés à `VERIFY_LAUNCH_CAUSE_MAX_CHARS` (`verify/run.ts`). La réponse à l'appelant reste ce texte seul |
 
 ### Les gestes (V2)
 
@@ -355,4 +355,4 @@ rejoindre `snotra` autrement que par une fusion. Chaque ligne ajoutée porte le 
 | `apps/server/src/mcp/server.test.ts` | — | runtime factice (`beforeAll` / `afterAll`) ; entrée `verify_canvas` dans la matrice des rôles |
 | `package.json` (racine) | — | script `prepare` : `node scripts/install-snotra-hooks.mjs` |
 | `apps/server/src/http/canvas-host-guard.ts` | — | V2 : `export` de `isPlatformPath`, lu par `verify/run.ts` |
-| `apps/server/src/integration/scenario-harness.ts` | — | VC2 : options `strategy` (une identité par en-tête seulement, pour un navigateur sans identité) et `rootLogger` (lire le journal du serveur) de `makeHarness` |
+| `apps/server/src/integration/scenario-harness.ts` | — | VC2 : options `strategy` (une identité par en-tête seulement, pour un navigateur sans identité) et `rootLogger` (lire le journal du serveur) de `makeHarness` ; option `log` de `connectMcp` (lire ce que journalisent les outils MCP) |
