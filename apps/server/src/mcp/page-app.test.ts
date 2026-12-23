@@ -274,6 +274,35 @@ describe.each(DIALECTS)("page app resources (fork snotra) [%s]", (dialect) => {
     });
   });
 
+  it("a client that lists the tools first accepts every page result against its output schema", async () => {
+    client = await makeTestDb(dialect);
+    const { page, owner, connect } = await setup(client);
+    const mcp = await connect(owner.id);
+    // Listing caches each outputSchema in the SDK client: callTool then validates
+    // structuredContent against it and throws on a field the schema does not name.
+    await mcp.listTools();
+    const deployed = await mcp.callTool({
+      name: "deploy_canvas",
+      arguments: { id: page.id, files: [{ path: "index.html", content: "<h1>v2</h1>" }] },
+    });
+    expect(deployed.structuredContent).toMatchObject({ pageAccess: "owner" });
+    const read = await mcp.callTool({ name: "get_canvas", arguments: { id: page.id } });
+    expect(read.structuredContent).toMatchObject({ pageAccess: "owner" });
+    const token = (read.structuredContent as { publicationToken: string }).publicationToken;
+    const changed = await mcp.callTool({
+      name: "publish_changes",
+      arguments: {
+        id: page.id,
+        expectedPublicationToken: token,
+        files: [{ path: "about.html", content: "<p>about</p>" }],
+      },
+    });
+    expect(changed.isError).toBeFalsy();
+    expect(changed.structuredContent).toMatchObject({ pageAccess: "owner" });
+    const drafted = await mcp.callTool({ name: "publish_draft", arguments: { id: page.id } });
+    expect(drafted.structuredContent).toMatchObject({ pageAccess: "owner" });
+  });
+
   it("get_canvas says whose page it shows: owner, or shared for a page shared with the caller", async () => {
     client = await makeTestDb(dialect);
     const { h, page, owner, stranger, connect } = await setup(client);

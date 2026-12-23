@@ -891,6 +891,7 @@ const descriptors = {
       totalBytes: z.number(),
       warnings: z.array(z.string()),
       slug: z.string(), // fork (snotra)
+      pageAccess: z.enum(["owner", "shared"]).optional(), // fork (snotra)
     }),
   },
   verify_canvas: verifyCanvasDescriptor, // fork (snotra) VC1
