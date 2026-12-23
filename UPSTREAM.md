@@ -112,6 +112,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `a4a734a` fix(verify): log why the verification browser did not start
 - `0ebe20b73` : feat(snotra): show a published page in a MCP App of the host
 - `3c49020e3` : feat(snotra): say whose page a tool result shows, and open get_canvas in the App
+- `dbbcd96a8` : fix(snotra): name pageAccess in the output schema of publish_changes
 
 ## 3. QA
 
@@ -604,6 +605,14 @@ Commit : `0ebe20b73`, `3c49020e3` — Test : [`apps/server/src/mcp/page-app.test
 - Alors `structuredContent.pageAccess` vaut `owner` pour sa page, `shared` pour une page partagée avec lui ; une page sur laquelle il n'a aucun rôle reste « canvas not found », sans `structuredContent`. L'hôte LibreChat de Snotra n'ouvre l'App seule que pour `owner` ou `shared`
 
 Commit : `3c49020e3` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« get_canvas says whose page it shows: owner, or shared for a page shared with the caller » ; « publish_changes and publish_draft carry slug and url too »)
+
+#### Scénario : un client qui valide la sortie accepte le résultat d'une page
+
+- Étant donné un client MCP qui liste les outils avant de les appeler, et valide donc `structuredContent` contre le schéma de sortie de chaque outil
+- Quand il publie une page par `publish_changes`, dont le schéma de sortie est fermé
+- Alors le résultat passe la validation : le schéma nomme `pageAccess`, et aucune erreur ne suit une publication faite
+
+Commit : `dbbcd96a8` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« a client that lists the tools first accepts every page result against its output schema »)
 
 #### Scénario : la coquille déclare où elle encadre et demande le panneau
 
