@@ -207,6 +207,7 @@ const descriptors = {
     annotations: read,
     description:
       "Read a managed canvas by id or ref (slug, alias, local canvas or dashboard URL). Use view=brief for state, dashboard links and publicationToken. Full includes settings, sharing, aliases and deploy endpoints.",
+    _meta: { ui: { resourceUri: PAGE_APP_URI } }, // fork (snotra)
     inputSchema: z.object({
       view,
       id: z.string().optional(),
@@ -890,6 +891,7 @@ const descriptors = {
       totalBytes: z.number(),
       warnings: z.array(z.string()),
       slug: z.string(), // fork (snotra)
+      pageAccess: z.enum(["owner", "shared"]).optional(), // fork (snotra)
     }),
   },
   verify_canvas: verifyCanvasDescriptor, // fork (snotra) VC1

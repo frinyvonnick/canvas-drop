@@ -96,7 +96,7 @@ import { registerChat } from "./chat.js";
 import { registerDraftTools } from "./draft-tools.js";
 import { registerEmbedTool } from "./embed-tool.js";
 import { INLINE_BYTES, publishChanges } from "./inline-upload.js";
-import { pageResult, registerPageApp } from "./page-app.js"; // fork (snotra)
+import { pageAccessOf, pageResult, registerPageApp } from "./page-app.js"; // fork (snotra)
 import { registerReview } from "./review.js";
 import { publicCatalog, registerSkills, skillExtension, skills } from "./skills.js";
 import { CATALOG_REVISION, MCP_INSTRUCTIONS, tool } from "./tool-descriptors.js";
@@ -582,17 +582,23 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
     const cv = gate.canvas;
     if (view === "brief") {
       const brief = briefCanvas(deps.config, cv, gate.role);
-      return ok({
-        ...brief,
-        editorUrl: `${brief.dashboardUrl}/editor`,
-        shareUrl: `${brief.dashboardUrl}/share`,
-        currentVersion: await currentVersionView(deps.versions, cv),
-        publicLinkEnabled: await resolvePublicLinkEnabled(
-          deps.canvases,
-          cv,
-          deps.publicLinksEnabled,
-        ),
-      });
+      // fork (snotra): the page result of the App, see page-app.ts
+      return pageResult(
+        deps.config,
+        {
+          ...brief,
+          editorUrl: `${brief.dashboardUrl}/editor`,
+          shareUrl: `${brief.dashboardUrl}/share`,
+          currentVersion: await currentVersionView(deps.versions, cv),
+          publicLinkEnabled: await resolvePublicLinkEnabled(
+            deps.canvases,
+            cv,
+            deps.publicLinksEnabled,
+          ),
+        },
+        cv.slug,
+        pageAccessOf(gate.role),
+      ); // fork (snotra)
     }
     const hasPreview = previewVisible(cv, await previewIds([cv.id]));
     // Echo the team grants at any rung (parity with the dashboard share view — team grants
@@ -602,18 +608,24 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
     // once, at create. The agent substitutes the key it saved from create_canvas.
     // Deployment coordination readback (R2 / R6 / KTD9): the token a coordinated deploy
     // passes back as its precondition, and the live version's release identity.
-    return ok({
-      ...(await viewWithIdentity(cv, gate.role, hasPreview, teamIds)),
-      // What only the owner may do (R7) — so an agent acting as an editor knows in
-      // advance which tools will refuse with OWNER_ONLY.
-      ownerOnlyActs: OWNER_ONLY_ACTS,
-      deploy: deployEndpoints(deps.config, cv.id),
-      publicationToken: cv.publicationToken,
-      currentVersion: await currentVersionView(deps.versions, cv),
-      // Extra names that redirect to `url` (plan 2026-10-30-1815) — parity with the
-      // dashboard's "Also reachable at" list.
-      aliases: await aliasViews(cv.id),
-    });
+    // fork (snotra): the page result of the App, see page-app.ts
+    return pageResult(
+      deps.config,
+      {
+        ...(await viewWithIdentity(cv, gate.role, hasPreview, teamIds)),
+        // What only the owner may do (R7) — so an agent acting as an editor knows in
+        // advance which tools will refuse with OWNER_ONLY.
+        ownerOnlyActs: OWNER_ONLY_ACTS,
+        deploy: deployEndpoints(deps.config, cv.id),
+        publicationToken: cv.publicationToken,
+        currentVersion: await currentVersionView(deps.versions, cv),
+        // Extra names that redirect to `url` (plan 2026-10-30-1815) — parity with the
+        // dashboard's "Also reachable at" list.
+        aliases: await aliasViews(cv.id),
+      },
+      cv.slug,
+      pageAccessOf(gate.role),
+    ); // fork (snotra)
   });
 
   server.registerTool(...tool("inspect_version"), async ({ id, version, versionId, path }) => {
@@ -746,7 +758,7 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
             meta: { source: "mcp", version: result.version },
           });
         }
-        return pageResult(deps.config, result, cv.slug); // fork (snotra)
+        return pageResult(deps.config, result, cv.slug, pageAccessOf(gate.role)); // fork (snotra)
       } catch (e) {
         // A DeployError carries a stable .code → surface it; anything else is a real
         // bug/infra fault and must propagate (not be flattened into a vague user error).
@@ -820,7 +832,7 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
             meta: { source: "mcp-upload", version: result.version },
           });
         }
-        return pageResult(deps.config, result, cv.slug); // fork (snotra)
+        return pageResult(deps.config, result, cv.slug, pageAccessOf(gate.role)); // fork (snotra)
       } catch (e) {
         return failDeploy(e);
       }
@@ -846,7 +858,7 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
             targetId: id,
             meta: { source: "mcp-upload", version: result.version },
           });
-        return pageResult(deps.config, result, gate.canvas.slug); // fork (snotra)
+        return pageResult(deps.config, result, gate.canvas.slug, pageAccessOf(gate.role)); // fork (snotra)
       } catch (error) {
         return failDeploy(error);
       }

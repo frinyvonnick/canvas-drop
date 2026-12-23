@@ -10,13 +10,17 @@ import { CHAT_MIME } from "./chat-schema.js";
 import { type EmbedToolDeps, embedLinkFor } from "./embed-tool.js";
 import type { McpCaller } from "./server.js";
 import { ok, type ToolResult } from "./tool-kit.js";
+import type { ManagementRole } from "../canvas/role.js";
 
 /**
  * Fork (snotra): the page app, an MCP App that shows a published page inside the host.
  *
  * The tools that publish a page (`deploy_canvas`, `finalize_deploy`, `publish_changes`,
- * `publish_draft`) point at the `ui://` shell below and put `slug` and `url` in
- * `structuredContent`; reading a page (`get_canvas`) opens no App. On the tool result, the
+ * `publish_draft`) and the one that reads it (`get_canvas`) point at the `ui://` shell below and
+ * put `slug`, `url` and `pageAccess` in `structuredContent`. `pageAccess` tells the host whose page
+ * it is, `owner` or `shared`: the host opens the App on its own for those only (decision of
+ * 23/12, revised 14:47); every managed page is one or the other, since these tools need a
+ * management role. On the tool result, the
  * shell reads `canvas-embed://{slug}` through the host bridge: each read is a NEW single-use entry
  * link, made for the authenticated MCP caller with their right to view the page (the
  * `create_embed_link` mechanism of T2). The shell frames that link; the entry route
@@ -58,15 +62,23 @@ export function pageAppMeta(config: Config) {
   };
 }
 
-/** A tool result that shows a page: the usual object plus `slug` and, when it has none,
+/** Whose page a result shows, as the host reads it: the caller's own, or shared with them. */
+export type PageAccess = "owner" | "shared";
+
+export function pageAccessOf(role: ManagementRole): PageAccess {
+  return role === "owner" ? "owner" : "shared";
+}
+
+/** A tool result that shows a page: the usual object plus `slug`, `pageAccess` and, when it has none,
  *  `url`, the same in the JSON text and in `structuredContent`, where the host finds the
  *  page of a result. An existing `url` is kept as it is. */
 export function pageResult(
   config: Config,
   data: object,
   slug: string,
+  pageAccess: PageAccess,
 ): ToolResult & { structuredContent: Record<string, unknown> } {
-  const shown = { url: canvasUrl(config, slug), ...data, slug };
+  const shown = { url: canvasUrl(config, slug), ...data, slug, pageAccess };
   return { ...ok(shown), structuredContent: shown };
 }
 
