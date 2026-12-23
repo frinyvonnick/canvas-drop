@@ -505,6 +505,22 @@ describe("page app shell (fork snotra)", () => {
     expect(shell.frames).toHaveLength(0);
   });
 
+  it("keeps the draft message when an earlier read answers late", async () => {
+    const shell = await initialized();
+    await shell.deliver(toolResult({ slug: "page", url: "https://page.example.com/" }));
+    const read = shell.last("resources/read");
+    await shell.deliver(toolResult({ slug: "draft-only", currentVersion: null }));
+    await shell.deliver({
+      jsonrpc: "2.0",
+      id: read?.id,
+      result: {
+        contents: [{ text: "https://page.example.com/.well-known/canvas-drop/embed?t=x" }],
+      },
+    });
+    expect(shell.frames).toHaveLength(0);
+    expect(shell.status.textContent).toMatch(/not published/i);
+  });
+
   it("shows the tool's own error and reads nothing when the tool failed", async () => {
     const shell = await initialized();
     await shell.deliver({

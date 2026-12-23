@@ -5,12 +5,12 @@ import {
   ProtocolErrorCode,
   ResourceTemplate,
 } from "@modelcontextprotocol/server";
+import type { ManagementRole } from "../canvas/role.js";
 import { canvasUrl } from "../canvas/url.js";
 import { CHAT_MIME } from "./chat-schema.js";
 import { type EmbedToolDeps, embedLinkFor } from "./embed-tool.js";
 import type { McpCaller } from "./server.js";
 import { ok, type ToolResult } from "./tool-kit.js";
-import type { ManagementRole } from "../canvas/role.js";
 
 /**
  * Fork (snotra): the page app, an MCP App that shows a published page inside the host.
@@ -30,7 +30,8 @@ import type { ManagementRole } from "../canvas/role.js";
  * it needs (spec 2026-01-26), as JSON-RPC over `postMessage`.
  */
 
-/** URI of the shell. Bump the version when the shell changes, hosts may cache it. */
+/** URI of the shell. It stays stable: hosts read the shell afresh on each open, but keep the
+ *  URI in their tool lists and in past messages. Change it only while the old one is still served. */
 export const PAGE_APP_URI = "ui://canvas-drop/page-v1.html";
 
 /** The resource template that hands out a fresh entry link for one page. */
