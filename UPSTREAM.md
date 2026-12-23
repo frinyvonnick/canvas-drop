@@ -111,6 +111,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `e7f2c52` fix(snotra): read only a clear absence from the registry and test the tag refusal
 - `a4a734a` fix(verify): log why the verification browser did not start
 - `0ebe20b73` : feat(snotra): show a published page in a MCP App of the host
+- `3c49020e3` : feat(snotra): say whose page a tool result shows, and open get_canvas in the App
 
 ## 3. QA
 
@@ -584,17 +585,25 @@ Commit : `b1a0144` — Test : [`apps/server/src/verify/run.test.ts`](apps/server
 
 - Étant donné le serveur MCP de canvas-drop
 - Quand l'hôte liste les outils
-- Alors `deploy_canvas`, `finalize_deploy`, `publish_changes` et `publish_draft` portent `_meta.ui.resourceUri` = `ui://canvas-drop/page-v1.html`, et `get_canvas` ne le porte pas : lire une page n'ouvre pas le panneau
+- Alors `deploy_canvas`, `finalize_deploy`, `publish_changes` et `publish_draft` portent `_meta.ui.resourceUri` = `ui://canvas-drop/page-v1.html`, et `get_canvas` aussi, depuis la décision du 23/12 (revue à 14:47) : lire une page à soi ou partagée avec soi l'ouvre dans le panneau
 
-Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« attaches the shell to every tool that publishes a page » ; « leaves get_canvas without the shell: reading a page opens no pane »)
+Commit : `0ebe20b73`, `3c49020e3` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« attaches the shell to every tool that publishes a page » ; « gives get_canvas the shell: reading a page of one's own or shared with one opens the pane »)
 
 #### Scénario : le résultat dit quelle page montrer
 
 - Étant donné une page publiée
 - Quand l'appelant la publie (`deploy_canvas`, `finalize_deploy`, `publish_changes`, `publish_draft`)
-- Alors `structuredContent` porte `slug` et `url`, l'adresse publique de la page, en plus du résultat habituel, et le texte JSON du résultat reste identique à `structuredContent` ; `get_canvas` répond comme l'amont, sans `structuredContent`
+- Alors `structuredContent` porte `slug` et `url`, l'adresse publique de la page, et `pageAccess`, en plus du résultat habituel, et le texte JSON du résultat reste identique à `structuredContent`
 
-Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« deploy_canvas carries slug and url in structuredContent » ; « publish_changes and publish_draft carry slug and url too » ; « finalize_deploy carries slug and url too » ; « get_canvas answers as upstream, without the page result of the App »)
+Commit : `0ebe20b73`, `3c49020e3` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« deploy_canvas carries slug and url in structuredContent » ; « publish_changes and publish_draft carry slug and url too » ; « finalize_deploy carries slug and url too »)
+
+#### Scénario : le résultat dit à qui est la page
+
+- Étant donné une page dont l'appelant est propriétaire, ou éditeur par un partage
+- Quand il la lit par `get_canvas` (vue complète ou brève) ou la publie
+- Alors `structuredContent.pageAccess` vaut `owner` pour sa page, `shared` pour une page partagée avec lui ; une page sur laquelle il n'a aucun rôle reste « canvas not found », sans `structuredContent`. L'hôte LibreChat de Snotra n'ouvre l'App seule que pour `owner` ou `shared`
+
+Commit : `3c49020e3` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« get_canvas says whose page it shows: owner, or shared for a page shared with the caller » ; « publish_changes and publish_draft carry slug and url too »)
 
 #### Scénario : la coquille déclare où elle encadre et demande le panneau
 
