@@ -110,6 +110,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `e7bcaa3` fix(snotra): accept only a full sha as the build commit and check it in the image
 - `e7f2c52` fix(snotra): read only a clear absence from the registry and test the tag refusal
 - `a4a734a` fix(verify): log why the verification browser did not start
+- `0ebe20b73` : feat(snotra): show a published page in a MCP App of the host
 
 ## 3. QA
 
@@ -577,15 +578,73 @@ Commit : `09db7c3`, `73bb87a` — Test : [`apps/server/src/verify/run.test.ts`](
 
 Commit : `b1a0144` — Test : [`apps/server/src/verify/run.test.ts`](apps/server/src/verify/run.test.ts) (« m3: a download is refused and reported ») ; [`apps/server/src/verify/steps.integration.test.ts`](apps/server/src/verify/steps.integration.test.ts) (« m3: a download a gesture starts is refused and reported »)
 
+### Fonctionnalité : une page publiée s'affiche dans une MCP App de l'hôte
+
+#### Scénario : les outils qui montrent une page désignent la coquille
+
+- Étant donné le serveur MCP de canvas-drop
+- Quand l'hôte liste les outils
+- Alors `deploy_canvas`, `finalize_deploy`, `publish_changes` et `publish_draft` portent `_meta.ui.resourceUri` = `ui://canvas-drop/page-v1.html`, et `get_canvas` ne le porte pas : lire une page n'ouvre pas le panneau
+
+Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« attaches the shell to every tool that publishes a page » ; « leaves get_canvas without the shell: reading a page opens no pane »)
+
+#### Scénario : le résultat dit quelle page montrer
+
+- Étant donné une page publiée
+- Quand l'appelant la publie (`deploy_canvas`, `finalize_deploy`, `publish_changes`, `publish_draft`)
+- Alors `structuredContent` porte `slug` et `url`, l'adresse publique de la page, en plus du résultat habituel, et le texte JSON du résultat reste identique à `structuredContent` ; `get_canvas` répond comme l'amont, sans `structuredContent`
+
+Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« deploy_canvas carries slug and url in structuredContent » ; « publish_changes and publish_draft carry slug and url too » ; « finalize_deploy carries slug and url too » ; « get_canvas answers as upstream, without the page result of the App »)
+
+#### Scénario : la coquille déclare où elle encadre et demande le panneau
+
+- Étant donné une instance en mode `subdomain` ou `path`
+- Quand l'hôte liste puis lit `ui://canvas-drop/page-v1.html`
+- Alors la ressource et son contenu portent `text/html;profile=mcp-app` et le même `_meta.ui` : `csp.frameDomains` déduit de l'hôte des pages (`https://*.<hôte de base>`, ou l'origine de base en mode `path`) et `preferredDisplayMode: "fullscreen"` ; le HTML n'appelle aucun script extérieur
+
+Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« derives frameDomains from the page host setting, never a fixed host » ; « lists the shell with its mime type and _meta.ui, and serves the same _meta on read » ; « inlines the shell script in the shell page, with no outside script »)
+
+#### Scénario : un lien neuf à chaque lecture, pour qui peut voir la page
+
+- Étant donné une page privée, sa propriétaire, une personne qui peut la voir et une autre qui ne le peut pas
+- Quand l'hôte lit `canvas-embed://<slug>` au nom de chacune
+- Alors la propriétaire et la personne qui peut voir reçoivent en `contents[0].text` (`text/plain`) un lien d'entrée signé à leur nom, neuf à chaque lecture et inscrit au journal ; l'autre reçoit `canvas not found`, comme pour un slug inconnu ; une page sans version en ligne rend `NOT_PUBLISHED`, l'intégration coupée `EMBED_DISABLED` ; le modèle n'est jamais listé
+
+Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« offers canvas-embed://{slug} as a template, never as a listed resource » ; « reads a fresh single-use entry link for the caller on every read » ; « serves a person who can only view the page » ; « refuses alike a page the caller cannot open and an unknown slug » ; « refuses a page with no live version » ; « refuses while the integration is off »)
+
+#### Scénario : le lien lu ouvre la page une fois
+
+- Étant donné un lien lu sur `canvas-embed://<slug>`
+- Quand le cadre l'ouvre deux fois
+- Alors la première ouverture pose le cookie de cadre `SameSite=None; Secure; Partitioned` et répond `303` vers la page ; la seconde est refusée (`401`)
+
+Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« the read link opens the page once through the entry route, then is refused »)
+
+#### Scénario : la coquille encadre la page ou dit pourquoi elle ne peut pas
+
+- Étant donné la coquille chargée par l'hôte
+- Quand elle reçoit le résultat d'un outil
+- Alors elle fait la poignée de main MCP Apps, lit `canvas-embed://<slug>` et encadre l'adresse rendue ; sinon elle dit en clair que la page n'est pas publiée, qu'on ne peut pas l'ouvrir, que l'instance ne le permet pas, ou l'erreur de l'outil ; elle n'écoute que son hôte, refuse un slug invalide et une adresse qui n'est pas `http(s)`
+
+Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« opens with ui/initialize, then announces initialized and its size » ; « reads canvas-embed://{slug} from a tool result and frames the link » ; « says in words why a page cannot be shown » ; « shows the tool's own error and reads nothing when the tool failed » ; « reads nothing for a result without a valid slug, and never a link that is not http(s) » ; « ignores messages from any window but its host » ; « answers the host's ping and teardown »)
+
+#### Scénario : l'origine du bac à sable n'obtient rien de l'API des pages
+
+- Étant donné une personne entrée dans la page par un lien d'intégration (cookie de cadre posé)
+- Quand l'origine du bac à sable de l'app appelle l'API de la page, avec ce cookie, ou en demande l'accès (`OPTIONS`)
+- Alors l'appel est refusé (`403 CROSS_CANVAS_FORBIDDEN`) et aucune réponse ne porte `Access-Control-Allow-Origin`
+
+Commit : `0ebe20b73` (test seul : le code de l'origine refusait déjà, vu rouge par une mutation témoin qui laissait passer cette origine) — Test : [`apps/server/src/embed/embed-app.test.ts`](apps/server/src/embed/embed-app.test.ts) (« gives the page app's sandbox origin nothing from the page API, frame session or not »)
+
 ### Fonctionnalité : la documentation du fork
 
 #### Scénario : reprendre le fork sans la conversation
 
 - Étant donné quelqu'un qui reprend la branche `snotra`
 - Quand il ouvre `SNOTRA.md`
-- Alors il y trouve le contrat de `create_embed_link` et de `verify_canvas`, les variables, les limites assumées, les tests et les points de branchement dans les fichiers de l'origine
+- Alors il y trouve le contrat de `create_embed_link`, de l'app des pages et de `verify_canvas`, les variables, le geste de prod de l'app des pages, les limites assumées, les tests et les points de branchement dans les fichiers de l'origine
 
-Commit : `2fafe2c`, `1ec2272`, `1883b2e`, `5be44f1` — Test : aucun
+Commit : `2fafe2c`, `1ec2272`, `1883b2e`, `5be44f1`, `0ebe20b73` — Test : aucun
 
 ### Fonctionnalité : ce fichier reste juste
 
