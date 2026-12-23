@@ -8,17 +8,20 @@ liste de ses commits ajoutés et ce que chacun change, scénario par scénario, 
 Le patch sert trois tranches de la spec `docs/reference/spec-canvas-panneau-librechat.md` du
 dépôt Snotra (T1 : la politique des pages ; T2 : le lien d'intégration ; VC1 : l'outil
 `verify_canvas`), puis VC2 et V2 de la spec des agents spécialisés
-(`docs/reference/spec-agents-specialises-librechat.md`).
+(`docs/reference/spec-agents-specialises-librechat.md`), puis l'app des pages : la page
+publiée montrée dans une MCP App de LibreChat (voie A de l'étude du 23/12, essai local du
+même jour).
 
 Le code neuf vit dans :
 
 - T1 et T2 : `apps/server/src/embed/`, `apps/server/src/mcp/embed-tool.ts`,
   `packages/shared/src/config/embed-env.ts` ;
 - VC1 : `apps/server/src/verify/`, `apps/server/src/mcp/verify-tool.ts`,
-  `apps/server/src/mcp/verify-descriptor.ts`, `packages/shared/src/config/verify-env.ts`.
+  `apps/server/src/mcp/verify-descriptor.ts`, `packages/shared/src/config/verify-env.ts` ;
+- l'app des pages : `apps/server/src/mcp/page-app.ts`.
 
 Les fichiers de l'amont ne reçoivent que des lignes d'inscription, marquées `fork (snotra)`
-(T1, T2), `fork (snotra) VC1` ou `fork (snotra) VC2`.
+(T1, T2, app des pages), `fork (snotra) VC1` ou `fork (snotra) VC2`.
 
 ## Le contrat de `create_embed_link`
 
@@ -98,6 +101,94 @@ bord, l'API de gestion et `/mcp` ignorent ce cookie.
 Une réponse servie avec une session de cadre valide reçoit la politique des pages. Seule sa
 directive `frame-ancestors` change : `'self' <hôte de base>` suivi des origines de
 `CANVAS_DROP_EMBED_FRAME_ANCESTORS`.
+
+## Le contrat de l'app des pages (MCP App)
+
+L'hôte (LibreChat) montre une page publiée dans une MCP App, sans passer par le modèle. Le
+lot LibreChat s'appuie sur ce contrat. Il ne change pas sans mise à jour de ce fichier.
+
+### Les outils qui montrent une page
+
+`deploy_canvas`, `finalize_deploy`, `publish_changes` et `publish_draft` portent
+`_meta.ui.resourceUri = "ui://canvas-drop/page-v1.html"`. `get_canvas` ne la porte pas : lire
+une page n'ouvre pas le panneau, seule une publication l'ouvre (décision du 23/12). Leur résultat porte le même objet
+en JSON dans `content[0].text` et dans `structuredContent` : le résultat habituel, plus `slug`,
+et `url` quand il ne l'a pas déjà :
+
+```json
+{ "slug": "<slug de la page>", "url": "https://<slug>.<hôte de base>/" }
+```
+
+`url` est l'adresse publique de la page (`canvasUrl`). LibreChat retrouve l'app d'une page par
+`structuredContent.url` : un lien vers cette adresse dans une réponse rouvre le panneau. Un
+refus (`isError: true`) n'a pas de `structuredContent`.
+
+### La coquille `ui://canvas-drop/page-v1.html`
+
+- `mimeType` : `text/html;profile=mcp-app`.
+- `_meta.ui`, sur la ressource listée comme sur le contenu lu :
+
+  ```json
+  {
+    "csp": { "frameDomains": ["https://*.<hôte de base>"] },
+    "preferredDisplayMode": "fullscreen"
+  }
+  ```
+
+  `frameDomains` se déduit de `CANVAS_DROP_BASE_URL` et `CANVAS_DROP_URL_MODE` : tous les
+  sous-domaines de l'hôte de base en mode `subdomain`, l'origine de base en mode `path`.
+  `preferredDisplayMode` demande à l'hôte d'ouvrir le panneau latéral sans clic (extension de
+  Claude, reprise par le patch LibreChat).
+- Le HTML est écrit à la main, sans paquet : il ne parle que les messages MCP Apps dont il a
+  besoin (spec 2026-01-26), en JSON-RPC par `postMessage` vers `window.parent` seul :
+  `ui/initialize`, puis `ui/notifications/initialized` et `ui/notifications/size-changed`
+  (hauteur `PAGE_APP_PREFERRED_HEIGHT_PX`) ; il répond à `ping` et `ui/resource-teardown`.
+- À `ui/notifications/tool-result`, il lit `structuredContent.slug`, appelle `resources/read`
+  sur `canvas-embed://<slug>` par le pont de l'hôte, et pose un cadre vers l'adresse rendue.
+  Il refuse un slug hors de `[a-z0-9-]{1,63}` et une adresse qui n'est pas `http(s)`.
+- Ce qu'il affiche à la place de la page : l'erreur de l'outil quand l'outil a échoué ;
+  « not published yet » (`NOT_PUBLISHED`) ; « cannot open this page » (`canvas not found`) ;
+  « does not allow showing pages here » (`EMBED_DISABLED`) ; sinon le message reçu.
+
+### Le modèle de ressource `canvas-embed://{slug}`
+
+- Non listé (`list: undefined`) : `resources/list` ne le montre pas, seul
+  `resources/templates/list` le décrit, en `text/plain`.
+- Chaque lecture rend un lien d'entrée NEUF, celui de `create_embed_link` (`embedLinkFor`) :
+  à usage unique, valable `CANVAS_DROP_EMBED_LINK_TTL_SECONDS`, fait pour la personne de la
+  connexion MCP, avec son droit de voir la page, et inscrit au journal d'audit
+  (`embed_link_create`). Le slug est le slug canonique ; un alias n'est pas lu.
+- Contenu : `{ "uri": "canvas-embed://<slug>", "mimeType": "text/plain", "text": "<adresse
+  d'entrée>" }` dans `contents[0]`.
+- Refus : une erreur JSON-RPC `-32602` dont le message est le texte de refus de
+  `create_embed_link` (`canvas not found`, `NOT_PUBLISHED: …`, `EMBED_DISABLED: …`).
+
+### Le montage en prod
+
+La vue de l'app tourne dans LibreChat sur une origine de bac à sable propre à canvas-drop,
+non opaque (`allow-scripts allow-same-origin allow-forms`). Elle encadre la page, qui reste
+sur son sous-domaine. Trois barrières, déjà en place côté canvas-drop :
+
+- `frame-ancestors` des pages servies en intégration = l'hôte exact du bac à sable + l'origine
+  du chat, par `CANVAS_DROP_EMBED_FRAME_ANCESTORS`, qui refuse un joker. Une autre app, sur un
+  autre hôte, ne peut pas encadrer la page.
+- L'API d'une page (`/v1/c/<slug>/*`) n'ouvre le CORS qu'à l'origine de la page : l'origine du
+  bac à sable n'en obtient rien, même avec le cookie de cadre (`403 CROSS_CANVAS_FORBIDDEN`,
+  aucun `Access-Control-Allow-Origin`).
+- La route d'entrée n'accepte un lien qu'une fois.
+
+Les droits de la page dans le cadre sont ceux de la vue : ni popup, ni fenêtre modale, ni
+téléchargement.
+
+Geste de prod côté canvas-drop, dans l'application Coolify de canvas-drop :
+
+```text
+CANVAS_DROP_EMBED_FRAME_ANCESTORS=https://canvas-drop-sandbox.yvonnickfrin.dev https://snotra.yvonnickfrin.dev
+```
+
+`CANVAS_DROP_EMBED_SECRET` doit déjà être posé (sinon l'intégration reste coupée), puis
+l'image de cette branche redéployée. Côté LibreChat : le nom d'hôte du bac à sable (DNS et
+certificat) et son patch, hors de ce dépôt.
 
 ## Le contrat de `verify_canvas` (VC1)
 
@@ -224,7 +315,7 @@ rien.
 |---|---|
 | `CANVAS_DROP_PAGE_CSP` | politique de toutes les réponses d'un hôte de page, octet pour octet, sur une ligne (un caractère de contrôle fait refuser le démarrage). Absente en production : le démarrage est refusé. Absente hors production : en-têtes de l'amont |
 | `CANVAS_DROP_EMBED_SECRET` | clé HMAC-SHA256 des jetons. Au moins 32 caractères, différente de `CANVAS_DROP_SESSION_SECRET`. Absente : intégration coupée |
-| `CANVAS_DROP_EMBED_FRAME_ANCESTORS` | origines exactes, séparées par des espaces, en `https://`, sans chemin ni joker, l'hôte en nom DNS (lettres, chiffres, tirets, points ; un `;` injecterait une directive). Vide : intégration coupée |
+| `CANVAS_DROP_EMBED_FRAME_ANCESTORS` | origines exactes, séparées par des espaces, en `https://`, sans chemin ni joker, l'hôte en nom DNS (lettres, chiffres, tirets, points ; un `;` injecterait une directive). Vide : intégration coupée. Avec l'app des pages : l'hôte du bac à sable de canvas-drop dans LibreChat, puis l'origine du chat (valeur de prod au § « Le montage en prod ») |
 | `CANVAS_DROP_EMBED_LINK_TTL_SECONDS` | durée du lien, 120 par défaut |
 | `CANVAS_DROP_EMBED_SESSION_TTL_SECONDS` | durée de la session de cadre, 1800 par défaut |
 | `CANVAS_DROP_VERIFY` | `on` inscrit `verify_canvas` et installe Chromium au démarrage (absent : démarrage refusé). `off` par défaut. Tout autre mot fait refuser le démarrage. En production, `on` exige `CANVAS_DROP_SCREENSHOTS_SANDBOX=on` |
@@ -315,6 +406,8 @@ Le plafond des nonces brûlés gardés en mémoire est la constante `EMBED_LINK_
 ```bash
 pnpm install
 pnpm exec vitest run apps/server/src/embed apps/server/src/verify apps/server/src/mcp packages/shared
+# L'app des pages seule (coquille jouée contre une fausse fenêtre) :
+pnpm exec vitest run apps/server/src/mcp/page-app.test.ts
 # Vrai Chromium, à la demande :
 CANVAS_DROP_TEST_SCREENSHOTS=1 pnpm exec vitest run apps/server/src/verify/run.integration.test.ts apps/server/src/verify/page-policy.integration.test.ts apps/server/src/verify/steps.integration.test.ts apps/server/src/mcp/verify-private.integration.test.ts
 ```
@@ -356,3 +449,11 @@ rejoindre `snotra` autrement que par une fusion. Chaque ligne ajoutée porte le 
 | `package.json` (racine) | — | script `prepare` : `node scripts/install-snotra-hooks.mjs` |
 | `apps/server/src/http/canvas-host-guard.ts` | — | V2 : `export` de `isPlatformPath`, lu par `verify/run.ts` |
 | `apps/server/src/integration/scenario-harness.ts` | — | VC2 : options `strategy` (une identité par en-tête seulement, pour un navigateur sans identité) et `rootLogger` (lire le journal du serveur) de `makeHarness` ; option `log` de `connectMcp` (lire ce que journalisent les outils MCP) |
+
+L'app des pages ajoute ces lignes, marquées `fork (snotra)` :
+
+| Fichier | App des pages |
+|---|---|
+| `apps/server/src/mcp/tool-descriptors.ts` | import de `PAGE_APP_URI` ; `_meta: { ui: { resourceUri: PAGE_APP_URI } }` sur `deploy_canvas`, `finalize_deploy`, `publish_draft`, `publish_changes` ; `slug` dans l'`outputSchema` de `publish_changes` |
+| `apps/server/src/mcp/server.ts` | import de `page-app.js` ; `registerPageApp(server, deps, caller)` après `registerEmbedTool` ; `pageResult(…)` au retour de `deploy_canvas`, `finalize_deploy`, `publish_changes` |
+| `apps/server/src/mcp/draft-tools.ts` | import de `pageResult` ; `pageResult(…)` au retour de `publish_draft` |

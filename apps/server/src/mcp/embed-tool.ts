@@ -1,4 +1,5 @@
 import type { Config } from "@canvas-drop/shared";
+import type { Canvas } from "@canvas-drop/shared/db";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { decideAccessFor, memberPrincipal } from "../canvas/authorization.js";
@@ -62,35 +63,53 @@ export type EmbedToolDeps = Pick<
   "config" | "canvases" | "teams" | "audit" | "publicLinksEnabled"
 >;
 
-export function registerEmbedTool(server: McpServer, deps: EmbedToolDeps, caller: McpCaller) {
-  const principal = memberPrincipal({ id: caller.userId, isAdmin: caller.isAdmin }, caller.orgIds);
-  server.registerTool("create_embed_link", createEmbedLinkDescriptor, async ({ id }) => {
-    const config = deps.config;
-    if (!embedEnabled(config)) {
-      return fail("EMBED_DISABLED: embedding is not configured on this instance");
-    }
-    const canvas = await deps.canvases.findById(id);
-    const decision = await decideAccessFor(
-      {
-        canvases: deps.canvases,
-        teams: deps.teams,
-        tenancyActive: caller.tenancyActive,
-        publicLinksEnabled: deps.publicLinksEnabled,
-      },
-      canvas,
-      principal,
-    );
-    // Archived, disabled and deleted pages are denied here too, like a page request.
-    if (!canvas || decision.action === "deny") return fail("canvas not found");
-    if (!canvas.currentVersionId) return fail("NOT_PUBLISHED: this canvas has no live version");
+export type EmbedLinkOutcome =
+  | { link: { embedUrl: string; expiresAt: string } }
+  | { refusal: string };
 
-    const out = makeEmbedLink(config, canvas, caller.userId);
-    deps.audit.recordAudit({
-      action: "embed_link_create",
-      actorId: caller.userId,
-      targetType: "canvas",
-      targetId: canvas.id,
-    });
-    return { ...ok(out), structuredContent: out };
+const NOT_PUBLISHED = "NOT_PUBLISHED: this canvas has no live version";
+const EMBED_DISABLED = "EMBED_DISABLED: embedding is not configured on this instance";
+
+/**
+ * The entry link of one page for the caller, with the caller's right to VIEW it, or the
+ * refusal text. Shared by `create_embed_link` and the page app's `canvas-embed://{slug}`
+ * resource, so both hand out the same link under the same rights and the same audit.
+ */
+export async function embedLinkFor(
+  deps: EmbedToolDeps,
+  caller: McpCaller,
+  canvas: Canvas | null,
+): Promise<EmbedLinkOutcome> {
+  const config = deps.config;
+  if (!embedEnabled(config)) return { refusal: EMBED_DISABLED };
+  const decision = await decideAccessFor(
+    {
+      canvases: deps.canvases,
+      teams: deps.teams,
+      tenancyActive: caller.tenancyActive,
+      publicLinksEnabled: deps.publicLinksEnabled,
+    },
+    canvas,
+    memberPrincipal({ id: caller.userId, isAdmin: caller.isAdmin }, caller.orgIds),
+  );
+  // Archived, disabled and deleted pages are denied here too, like a page request.
+  if (!canvas || decision.action === "deny") return { refusal: "canvas not found" };
+  if (!canvas.currentVersionId) return { refusal: NOT_PUBLISHED };
+
+  const link = makeEmbedLink(config, canvas, caller.userId);
+  deps.audit.recordAudit({
+    action: "embed_link_create",
+    actorId: caller.userId,
+    targetType: "canvas",
+    targetId: canvas.id,
+  });
+  return { link };
+}
+
+export function registerEmbedTool(server: McpServer, deps: EmbedToolDeps, caller: McpCaller) {
+  server.registerTool("create_embed_link", createEmbedLinkDescriptor, async ({ id }) => {
+    const outcome = await embedLinkFor(deps, caller, await deps.canvases.findById(id));
+    if ("refusal" in outcome) return fail(outcome.refusal);
+    return { ...ok(outcome.link), structuredContent: outcome.link };
   });
 }

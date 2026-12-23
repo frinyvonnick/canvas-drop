@@ -371,6 +371,38 @@ describe.each(DIALECTS)("embed entry and frame session (fork T2) [%s]", (dialect
     expect(await res.text()).toContain("claire@example.com");
   });
 
+  it("gives the page app's sandbox origin nothing from the page API, frame session or not", async () => {
+    client = await makeTestDb(dialect);
+    const { app, page, claire } = await setup(client, embedConfig);
+    const cookie = frameCookie(await enter(app, linkFor(page.id, claire.id))) ?? "";
+    // The page app's view runs on its own sandbox host and frames the page: it is not
+    // the page, so the Origin check refuses it like any other canvas.
+    const sandbox = "https://canvas-drop-sandbox.chat.example.dev";
+    const read = await app.request(`${BASE}/v1/c/page/me`, {
+      headers: {
+        host: APEX,
+        cookie,
+        origin: sandbox,
+        "sec-fetch-site": "cross-site",
+        "sec-fetch-mode": "cors",
+        accept: "application/json",
+      },
+    });
+    expect(read.status).toBe(403);
+    expect(read.headers.get("access-control-allow-origin")).toBeNull();
+    expect(await read.text()).not.toContain("claire@example.com");
+    const preflight = await app.request(`${BASE}/v1/c/page/kv/notes`, {
+      method: "OPTIONS",
+      headers: {
+        host: APEX,
+        origin: sandbox,
+        "access-control-request-method": "PUT",
+      },
+    });
+    expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
+    expect(preflight.headers.get("access-control-allow-credentials")).toBeNull();
+  });
+
   it("never serves a neighbour page, even with the cookie renamed for it", async () => {
     client = await makeTestDb(dialect);
     const { app, page, neighbour, owner } = await setup(client, embedConfig);

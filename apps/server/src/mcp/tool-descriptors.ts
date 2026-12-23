@@ -12,6 +12,7 @@ import { draftImportRequest } from "../upload/draft-import.js";
 import { partOperation } from "../upload/parts.js";
 import { CHAT_URI, chooserInput, chooserOutput } from "./chat-schema.js";
 import { createEmbedLinkDescriptor } from "./embed-tool.js";
+import { PAGE_APP_URI } from "./page-app.js"; // fork (snotra)
 import { confirmInput, reviewInput } from "./review-schema.js";
 import type { ToolName } from "./tool-roles.js";
 import { verifyCanvasDescriptor } from "./verify-descriptor.js"; // fork (snotra) VC1
@@ -266,6 +267,7 @@ const descriptors = {
     annotations: external,
     description:
       "Publish a COMPLETE replacement immediately from files or a base64 ZIP. Omitted paths disappear. Prefer import_draft for private work, publish_changes for small live updates or begin_deploy for large builds. For coordinated deploys pass releaseId and expectedPublicationToken. On conflict review before retrying. Verify via get_canvas_file.",
+    _meta: { ui: { resourceUri: PAGE_APP_URI } }, // fork (snotra)
     inputSchema: z.object({
       id: z.string(),
       zipBase64: z
@@ -340,6 +342,7 @@ const descriptors = {
     annotations: external,
     description:
       "Publish a complete staged build immediately. Uses the token and release from begin_deploy. Only override the token after reviewing a PUBLICATION_CHANGED conflict. Verify via get_canvas_file.",
+    _meta: { ui: { resourceUri: PAGE_APP_URI } }, // fork (snotra)
     inputSchema: z.object({
       id: z.string(),
       uploadId: z.string().describe("The uploadId from begin_deploy."),
@@ -841,6 +844,7 @@ const descriptors = {
       "Publish the DRAFT of a canvas you own or edit as a new live version (the editor's Publish button). " +
       "Fails DISABLED if an admin has taken down the canvas, or NOT_ACTIVE if it is archived. " +
       "For a guarded publish pass the review object from get_draft. Review again on PUBLICATION_CHANGED. Returns the new version details.",
+    _meta: { ui: { resourceUri: PAGE_APP_URI } }, // fork (snotra)
     inputSchema: z.object({ id: z.string(), review: publishReview.optional() }),
   },
   restore_draft_file: {
@@ -868,6 +872,7 @@ const descriptors = {
     annotations: external,
     description:
       "Publish selected live file additions and replacements immediately. Keeps all omitted live paths. Requires the token from get_canvas_file. Send up to 128 files and 2 MiB total. For drafts use import_draft. For complete replacement use deploy_canvas.",
+    _meta: { ui: { resourceUri: PAGE_APP_URI } }, // fork (snotra)
     inputSchema: z.strictObject({
       id: z.string(),
       expectedPublicationToken: z.string(),
@@ -884,6 +889,7 @@ const descriptors = {
       fileCount: z.number(),
       totalBytes: z.number(),
       warnings: z.array(z.string()),
+      slug: z.string(), // fork (snotra)
     }),
   },
   verify_canvas: verifyCanvasDescriptor, // fork (snotra) VC1

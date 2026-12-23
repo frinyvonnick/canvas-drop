@@ -96,6 +96,7 @@ import { registerChat } from "./chat.js";
 import { registerDraftTools } from "./draft-tools.js";
 import { registerEmbedTool } from "./embed-tool.js";
 import { INLINE_BYTES, publishChanges } from "./inline-upload.js";
+import { pageResult, registerPageApp } from "./page-app.js"; // fork (snotra)
 import { registerReview } from "./review.js";
 import { publicCatalog, registerSkills, skillExtension, skills } from "./skills.js";
 import { CATALOG_REVISION, MCP_INSTRUCTIONS, tool } from "./tool-descriptors.js";
@@ -497,6 +498,7 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
   };
   registerChat(server, deps, pinScope, requireRole);
   registerEmbedTool(server, deps, caller); // fork (snotra)
+  registerPageApp(server, deps, caller); // fork (snotra)
   registerSkills(server);
   registerReview(server, deps, caller, requireRole, requireMutable);
   server.registerTool(...tool("list_pins"), async () => ok(await listPins(deps, pinScope)));
@@ -744,7 +746,7 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
             meta: { source: "mcp", version: result.version },
           });
         }
-        return ok(result);
+        return pageResult(deps.config, result, cv.slug); // fork (snotra)
       } catch (e) {
         // A DeployError carries a stable .code → surface it; anything else is a real
         // bug/infra fault and must propagate (not be flattened into a vague user error).
@@ -818,7 +820,7 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
             meta: { source: "mcp-upload", version: result.version },
           });
         }
-        return ok(result);
+        return pageResult(deps.config, result, cv.slug); // fork (snotra)
       } catch (e) {
         return failDeploy(e);
       }
@@ -844,7 +846,7 @@ export function buildMcpServer(deps: McpToolDeps, caller: McpCaller): McpServer 
             targetId: id,
             meta: { source: "mcp-upload", version: result.version },
           });
-        return { ...ok(result), structuredContent: { ...result } };
+        return pageResult(deps.config, result, gate.canvas.slug); // fork (snotra)
       } catch (error) {
         return failDeploy(error);
       }
