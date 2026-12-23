@@ -8,7 +8,7 @@ import { DraftConflictError } from "../deploy/errors.js";
 import type { DraftService } from "../draft/service.js";
 import type { UploadService } from "../upload/service.js";
 import { inlineDraft } from "./inline-upload.js";
-import { pageResult } from "./page-app.js"; // fork (snotra)
+import { pageAccessOf, pageResult } from "./page-app.js"; // fork (snotra)
 import type { McpCaller, McpToolDeps, RequireMutable, RequireRole } from "./server.js";
 import { tool } from "./tool-descriptors.js";
 import { fail, failDeploy, ok } from "./tool-kit.js";
@@ -178,7 +178,7 @@ export function registerDraftTools(
     if (cv.status !== "active") return fail("NOT_ACTIVE: unarchive this canvas before publishing");
     try {
       const published = await deps.drafts.publish(cv, caller.userId, review, caller.orgIds);
-      return pageResult(deps.config, published, cv.slug); // fork (snotra)
+      return pageResult(deps.config, published, cv.slug, pageAccessOf(gate.role)); // fork (snotra)
     } catch (e) {
       return failDeploy(e);
     }

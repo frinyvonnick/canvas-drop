@@ -83,9 +83,11 @@ describe("page app descriptors (fork snotra)", () => {
     }
   });
 
-  it("leaves get_canvas without the shell: reading a page opens no pane", () => {
+  it("gives get_canvas the shell: reading a page of one's own or shared with one opens the pane", () => {
+    // Decision of 23/12 (revised 14:47): the host opens the App on its own for these pages only,
+    // from the pageAccess of the result.
     const [, descriptor] = tool("get_canvas");
-    expect("_meta" in descriptor).toBe(false);
+    expect(descriptor._meta).toEqual({ ui: { resourceUri: PAGE_APP_URI } });
   });
 
   it("derives frameDomains from the page host setting, never a fixed host", () => {
@@ -262,6 +264,7 @@ describe.each(DIALECTS)("page app resources (fork snotra) [%s]", (dialect) => {
     expect(changed.structuredContent).toMatchObject({
       slug: "page",
       url: `https://${PAGE_HOST}/`,
+      pageAccess: "owner",
     });
     const drafted = await mcp.callTool({ name: "publish_draft", arguments: { id: page.id } });
     expect(drafted.isError).toBeFalsy();
@@ -271,15 +274,44 @@ describe.each(DIALECTS)("page app resources (fork snotra) [%s]", (dialect) => {
     });
   });
 
-  it("get_canvas answers as upstream, without the page result of the App", async () => {
+  it("get_canvas says whose page it shows: owner, or shared for a page shared with the caller", async () => {
     client = await makeTestDb(dialect);
-    const { page, owner, connect } = await setup(client);
-    const mcp = await connect(owner.id);
+    const { h, page, owner, stranger, connect } = await setup(client);
+    const editor = await h.repos.users.upsert({
+      providerSub: "editor",
+      email: "editor@example.com",
+      name: "editor",
+      isAdmin: false,
+    });
+    await h.repos.canvases.addAllowlistEntry({
+      canvasId: page.id,
+      principalKind: "member",
+      userId: editor.id,
+      role: "editor",
+    });
     for (const view of ["full", "brief"] as const) {
-      const read = await mcp.callTool({ name: "get_canvas", arguments: { id: page.id, view } });
-      expect(read.isError, view).toBeFalsy();
-      expect(read.structuredContent, view).toBeUndefined();
+      const mine = await (await connect(owner.id)).callTool({
+        name: "get_canvas",
+        arguments: { id: page.id, view },
+      });
+      expect(mine.structuredContent, view).toMatchObject({
+        slug: "page",
+        url: `https://${PAGE_HOST}/`,
+        pageAccess: "owner",
+      });
+      const shared = await (await connect(editor.id)).callTool({
+        name: "get_canvas",
+        arguments: { id: page.id, view },
+      });
+      expect(shared.structuredContent, view).toMatchObject({ slug: "page", pageAccess: "shared" });
     }
+    // A page the caller has no role on stays unknown to get_canvas: no App, no page.
+    const foreign = await (await connect(stranger.id)).callTool({
+      name: "get_canvas",
+      arguments: { id: page.id },
+    });
+    expect(foreign.isError).toBe(true);
+    expect(foreign.structuredContent).toBeUndefined();
   });
 
   it("finalize_deploy carries slug and url too", async () => {
