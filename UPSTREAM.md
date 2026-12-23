@@ -115,6 +115,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `3c49020e3` : feat(snotra): say whose page a tool result shows, and open get_canvas in the App
 - `dbbcd96a8` : fix(snotra): name pageAccess in the output schema of publish_changes
 - `1b6182b57` : fix(snotra): say a draft page is not published yet without reading its link
+- `f7b7aaf0f` : fix(snotra): say why the page app URI stays stable and guard the draft race (review)
 
 ## 3. QA
 
@@ -654,7 +655,7 @@ Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/se
 - Quand la coquille reçoit le résultat de `get_canvas` de cette page, qui porte `currentVersion: null`
 - Alors elle dit que la page n'est pas encore publiée, et ne lit pas `canvas-embed://<slug>`
 
-Commit : `1b6182b57` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« says a page with no live version is not published yet, and reads nothing » ; « get_canvas of a page with no live version says so in structuredContent, for the shell »)
+Commit : `1b6182b57`, `f7b7aaf0f` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« says a page with no live version is not published yet, and reads nothing » ; « keeps the draft message when an earlier read answers late » ; « get_canvas of a page with no live version says so in structuredContent, for the shell », test de contrat qui passait déjà avant le correctif)
 
 #### Scénario : l'origine du bac à sable n'obtient rien de l'API des pages
 
