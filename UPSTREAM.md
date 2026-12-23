@@ -636,6 +636,14 @@ Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/se
 
 Commit : `0ebe20b73` (test seul : le code de l'origine refusait déjà, vu rouge par une mutation témoin qui laissait passer cette origine) — Test : [`apps/server/src/embed/embed-app.test.ts`](apps/server/src/embed/embed-app.test.ts) (« gives the page app's sandbox origin nothing from the page API, frame session or not »)
 
+#### Scénario : dans LibreChat, le lien d'une page rouvre l'App dans le panneau
+
+- Étant donné LibreChat en prod, avec son bac à sable dédié à canvas-drop, et une nouvelle conversation
+- Quand on demande une page privée à l'agent, puis qu'on clique sur le lien de la page dans sa réponse
+- Alors l'App s'affiche avec la page visible, et le clic sur le lien la rouvre dans le panneau, pas dans un onglet ; l'icône « Ouvrir dans un onglet » placée après le lien ouvre toujours un onglet ; le parcours vaut dans Firefox et dans l'application Safari du Dock (une page privée encadrée par une autre origine, le cas où Safari bloque les cookies tiers)
+
+Commit : `0ebe20b73` — Test : aucun automate ; joué à la main en navigateur, dans Firefox et dans l'application Safari du Dock (le côté LibreChat, `CanvasPageLink` et `useRegisterAppPage`, a ses tests dans le fork LibreChat)
+
 ### Fonctionnalité : la documentation du fork
 
 #### Scénario : reprendre le fork sans la conversation
