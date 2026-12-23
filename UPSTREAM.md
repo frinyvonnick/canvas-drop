@@ -114,6 +114,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `f159a19` ci(snotra): write the canvas-drop tag into Snotra's main and wait for production
 - `3c49020e3` : feat(snotra): say whose page a tool result shows, and open get_canvas in the App
 - `dbbcd96a8` : fix(snotra): name pageAccess in the output schema of publish_changes
+- `1b6182b57` : fix(snotra): say a draft page is not published yet without reading its link
 
 ## 3. QA
 
@@ -646,6 +647,14 @@ Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/se
 - Alors elle fait la poignée de main MCP Apps, lit `canvas-embed://<slug>` et encadre l'adresse rendue ; sinon elle dit en clair que la page n'est pas publiée, qu'on ne peut pas l'ouvrir, que l'instance ne le permet pas, ou l'erreur de l'outil ; elle n'écoute que son hôte, refuse un slug invalide et une adresse qui n'est pas `http(s)`
 
 Commit : `0ebe20b73` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« opens with ui/initialize, then announces initialized and its size » ; « reads canvas-embed://{slug} from a tool result and frames the link » ; « says in words why a page cannot be shown » ; « shows the tool's own error and reads nothing when the tool failed » ; « reads nothing for a result without a valid slug, and never a link that is not http(s) » ; « ignores messages from any window but its host » ; « answers the host's ping and teardown »)
+
+#### Scénario : une page brouillon s'ouvre sur un message clair, sans erreur de l'hôte
+
+- Étant donné une page sans version publiée, et un hôte qui ne transmet pas le texte d'un refus (LibreChat répond 500 et jette le corps)
+- Quand la coquille reçoit le résultat de `get_canvas` de cette page, qui porte `currentVersion: null`
+- Alors elle dit que la page n'est pas encore publiée, et ne lit pas `canvas-embed://<slug>`
+
+Commit : `1b6182b57` — Test : [`apps/server/src/mcp/page-app.test.ts`](apps/server/src/mcp/page-app.test.ts) (« says a page with no live version is not published yet, and reads nothing » ; « get_canvas of a page with no live version says so in structuredContent, for the shell »)
 
 #### Scénario : l'origine du bac à sable n'obtient rien de l'API des pages
 
