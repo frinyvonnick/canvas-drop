@@ -111,6 +111,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `e7f2c52` fix(snotra): read only a clear absence from the registry and test the tag refusal
 - `a4a734a` fix(verify): log why the verification browser did not start
 - `0ebe20b73` : feat(snotra): show a published page in a MCP App of the host
+- `f159a19` ci(snotra): write the canvas-drop tag into Snotra's main and wait for production
 
 ## 3. QA
 
@@ -769,3 +770,35 @@ Commit : `94a543b`, `e7bcaa3` — Test : côté serveur seulement, [`apps/server
 - Alors le workflow lit `BUILD_COMMIT` dans l'image désignée par son digest ; s'il diffère du commit construit, le workflow échoue
 
 Commit : `e7bcaa3` — Test : étape « Inspect image » de [`.github/workflows/snotra-image.yml`](.github/workflows/snotra-image.yml) (sur GitHub seulement)
+
+#### Scénario : une image publiée part en production
+
+- Étant donné une image que le workflow vient de construire et de vérifier, et aucun commit poussé qui porte la ligne `Snotra-Deploy: manual`
+- Quand le job « Bump Snotra » tourne
+- Alors la branche `main` de Snotra reçoit un seul commit du robot, qui ne change que la ligne `FROM ghcr.io/frinyvonnick/canvas-drop:` de `canvas-drop/Dockerfile`, après que les tests de Snotra qui gardent cette ligne sont passés ; un `main` qui a avancé entre-temps fait reprendre depuis le nouveau `main`
+
+Commit : `f159a19` — Test : [`.github/workflows/tests/snotra-bump.sh`](.github/workflows/tests/snotra-bump.sh) (« canvas-drop: the FROM line, not the comment » ; « a push refused by a newer main starts again from it » ; « a tag already on main is not committed again »), qui joue le script contre un faux Snotra local ; le branchement dans le workflow et la clé de déploiement : aucun test (seule preuve : l'exécution sur GitHub)
+
+#### Scénario : la production ne recule jamais et un refus laisse Snotra intact
+
+- Étant donné une étiquette hors format, qui nomme un autre commit que celui construit, un commit qui n'est pas après celui que Snotra sert, ou des tests de Snotra rouges
+- Quand le job « Bump Snotra » tourne
+- Alors il échoue sans rien pousser, et `main` de Snotra garde l'étiquette d'avant
+
+Commit : `f159a19` — Test : [`.github/workflows/tests/snotra-bump.sh`](.github/workflows/tests/snotra-bump.sh) (« a moving tag is refused » ; « a tag that names another commit is refused » ; « a build on another history is refused » ; « an older build never takes production back » ; « red Snotra tests leave main unchanged » ; « a push refused every time fails after the attempts »)
+
+#### Scénario : le job attend que la production serve le commit
+
+- Étant donné le commit poussé sur `main` de Snotra, que Coolify redéploie
+- Quand le job lit `/healthz` de la production
+- Alors il passe quand le champ `commit` vaut le sha complet construit, et échoue à l'échéance sinon ; une réponse illisible ou un sha court ne valent jamais succès, et rien de la réponse n'est recopié
+
+Commit : `f159a19` — Test : [`.github/workflows/tests/snotra-bump.sh`](.github/workflows/tests/snotra-bump.sh) (« canvas-drop: /healthz serves the full commit » ; « canvas-drop: a short commit is not proof » ; « an unreadable answer is never success, nor echoed »)
+
+#### Scénario : un changement à faire à la main dans Snotra se signale
+
+- Étant donné un commit poussé dont le message porte, seule sur sa ligne, `Snotra-Deploy: manual`
+- Quand le job « Bump Snotra » tourne
+- Alors il ne touche pas à Snotra ; la même phrase au milieu d'une ligne ne compte pas
+
+Commit : `f159a19` — Test : [`.github/workflows/tests/snotra-bump.sh`](.github/workflows/tests/snotra-bump.sh) (« a commit with the manual line skips » ; « a commit without it does not »)
