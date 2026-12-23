@@ -9,6 +9,9 @@ name: Snotra image
 # Upstream publishes no version tag, so the tag carries none. Snotra pins this
 # tag in the image it deploys.
 #
+# Then the "Bump Snotra" job writes this tag into Snotra's main, which Coolify
+# redeploys: a push to `snotra` is a production release.
+#
 # Never runs on pull requests: a PR build would get a token able to push.
 
 on:
@@ -39,6 +42,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      image-tag: ${{ steps.metadata.outputs.image-tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -58,6 +63,7 @@ jobs:
 
       # Registry names must be lowercase, and the repository owner is not guaranteed to be.
       - name: Compute build metadata
+        id: metadata
         run: |
           set -euo pipefail
           if [[ "$SCREENSHOTS" != "0" && "$SCREENSHOTS" != "1" ]]; then
@@ -66,6 +72,7 @@ jobs:
           fi
           printf 'GHCR_IMAGE=ghcr.io/%s/canvas-drop\n' "${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
           printf 'IMAGE_TAG=snotra-%s\n' "${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+          printf 'image-tag=snotra-%s\n' "${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
           printf 'BUILD_COMMIT=%s\n' "$GITHUB_SHA" >> "$GITHUB_ENV"
 
       # A tag is never rewritten: a second run on the same commit stops here. Only an
@@ -144,3 +151,92 @@ jobs:
             docker run --rm --entrypoint node "${GHCR_IMAGE}@${BUILD_DIGEST}" -e \
               "const p=require('playwright').chromium.executablePath(); const ok=require('fs').existsSync(p); console.log((ok?'Chromium present: ':'Chromium missing: ')+p); process.exit(ok?0:1)"
           fi
+
+  # Puts the image just built and inspected into production: writes its tag into the
+  # FROM line of Snotra's canvas-drop/Dockerfile on main, which Coolify redeploys, then
+  # waits until /healthz serves this commit; red if it never does.
+  # A pushed commit that needs a hand-made Snotra change carries the line
+  # `Snotra-Deploy: manual`, and this job leaves Snotra alone. The steps live in
+  # snotra-bump.sh, tested by tests/snotra-bump.sh.
+  # GitHub scopes a concurrency group to one repository: the LibreChat fork, which
+  # bumps the same main, cannot share it. A push refused by a newer main starts again
+  # from it instead.
+  bump-snotra:
+    name: Bump Snotra
+    needs: build
+    if: github.ref == 'refs/heads/snotra'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      SNOTRA_TARGET: canvas-drop
+      SNOTRA_REPOSITORY: git@github.com:frinyvonnick/Snotra.git
+      SERVED_BASE_URL: https://yvonnickfrin.page
+      IMAGE_TAG: ${{ needs.build.outputs.image-tag }}
+      BUILD_COMMIT: ${{ github.sha }}
+      FORK_REPOSITORY: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read Snotra-Deploy in the pushed commits
+        id: skip
+        env:
+          PUSHED_MESSAGES_JSON: ${{ toJSON(github.event.commits.*.message) }}
+        run: |
+          set -euo pipefail
+          PUSHED_MESSAGES=$(jq -r '.[]?' <<< "$PUSHED_MESSAGES_JSON") \
+            bash .github/workflows/snotra-bump.sh skip >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        if: steps.skip.outputs.skip == 'false'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+
+      # The key writes to Snotra only (a deploy key). GitHub's host key is pinned, as
+      # published by https://api.github.com/meta: no first-use trust.
+      - name: Load the Snotra deploy key
+        if: steps.skip.outputs.skip == 'false'
+        env:
+          SNOTRA_DEPLOY_KEY: ${{ secrets.SNOTRA_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$SNOTRA_DEPLOY_KEY" ]]; then
+            echo "::error::The secret SNOTRA_DEPLOY_KEY is not set."
+            exit 1
+          fi
+          install -m 600 /dev/null "$RUNNER_TEMP/snotra_deploy_key"
+          printf '%s\n' "$SNOTRA_DEPLOY_KEY" > "$RUNNER_TEMP/snotra_deploy_key"
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
+            > "$RUNNER_TEMP/snotra_known_hosts"
+          printf 'GIT_SSH_COMMAND=ssh -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o StrictHostKeyChecking=yes\n' \
+            "$RUNNER_TEMP/snotra_deploy_key" "$RUNNER_TEMP/snotra_known_hosts" >> "$GITHUB_ENV"
+          printf 'SNOTRA_DIR=%s\n' "$RUNNER_TEMP/snotra" >> "$GITHUB_ENV"
+
+      - name: Clone Snotra main
+        if: steps.skip.outputs.skip == 'false'
+        run: bash .github/workflows/snotra-bump.sh clone
+
+      - name: Install the test dependency of Snotra
+        if: steps.skip.outputs.skip == 'false'
+        run: bash .github/workflows/snotra-bump.sh dependencies
+
+      - name: Write the tag into Snotra main
+        if: steps.skip.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/snotra-bump.sh bump
+
+      - name: Wait for production to serve this commit
+        if: steps.skip.outputs.skip == 'false'
+        run: bash .github/workflows/snotra-bump.sh wait
+
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/snotra_deploy_key"
