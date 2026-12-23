@@ -343,6 +343,22 @@ describe.each(DIALECTS)("page app resources (fork snotra) [%s]", (dialect) => {
     expect(foreign.structuredContent).toBeUndefined();
   });
 
+  it("get_canvas of a page with no live version says so in structuredContent, for the shell", async () => {
+    client = await makeTestDb(dialect);
+    const { h, owner, connect } = await setup(client);
+    const draft = await h.repos.canvases.findBySlug("draft-only");
+    const mcp = await connect(owner.id);
+    await mcp.listTools();
+    for (const view of ["full", "brief"] as const) {
+      const read = await mcp.callTool({ name: "get_canvas", arguments: { id: draft?.id, view } });
+      expect(read.isError, view).toBeFalsy();
+      expect(read.structuredContent, view).toMatchObject({
+        slug: "draft-only",
+        currentVersion: null,
+      });
+    }
+  });
+
   it("finalize_deploy carries slug and url too", async () => {
     client = await makeTestDb(dialect);
     const { page, owner, connect } = await setup(client);
@@ -476,6 +492,17 @@ describe("page app shell (fork snotra)", () => {
       expect(shell.status.hidden).toBe(false);
       expect(shell.frames).toHaveLength(0);
     }
+  });
+
+  it("says a page with no live version is not published yet, and reads nothing", async () => {
+    // B1 (QA 23/12): LibreChat answers the refused read with a bare 500 and drops the
+    // refusal text, so the shell must know a draft from the tool result itself.
+    const shell = await initialized();
+    await shell.deliver(toolResult({ slug: "page", currentVersion: null }));
+    expect(shell.last("resources/read")).toBeUndefined();
+    expect(shell.status.textContent).toMatch(/not published/i);
+    expect(shell.status.hidden).toBe(false);
+    expect(shell.frames).toHaveLength(0);
   });
 
   it("shows the tool's own error and reads nothing when the tool failed", async () => {

@@ -122,6 +122,8 @@ export const pageAppScript = `(() => {
     if (!result || result.isError) return say(textOf(result) || "The tool did not succeed.");
     const slug = result.structuredContent && result.structuredContent.slug;
     if (typeof slug !== "string" || !SLUG.test(slug)) return say("This result has no page to show.");
+    // A draft with no live version: the read would be refused, and a host may hide why (B1).
+    if (result.structuredContent.currentVersion === null) return say(explain("NOT_PUBLISHED"));
     say("Opening the page…");
     let link;
     try {
