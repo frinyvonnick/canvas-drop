@@ -14,6 +14,7 @@ import { CHAT_URI, chooserInput, chooserOutput } from "./chat-schema.js";
 import { createEmbedLinkDescriptor } from "./embed-tool.js";
 import { PAGE_APP_URI } from "./page-app.js"; // fork (snotra)
 import { confirmInput, reviewInput } from "./review-schema.js";
+import { applyToolAnnotations } from "./tool-annotations.js"; // fork (snotra)
 import type { ToolName } from "./tool-roles.js";
 import { verifyCanvasDescriptor } from "./verify-descriptor.js"; // fork (snotra) VC1
 export const MCP_INSTRUCTIONS = [
@@ -905,6 +906,7 @@ const descriptors = {
     _meta?: Record<string, unknown>;
   }
 >;
+applyToolAnnotations(descriptors); // fork (snotra): title and every hint, from tool-annotations.ts
 
 /** Metadata changes invalidate the diagnostic even when the tool count stays the same. */
 export const CATALOG_REVISION = createHash("sha256")

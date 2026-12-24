@@ -7,6 +7,7 @@ import { canvasUrl } from "../canvas/url.js";
 import { EMBED_ENTRY_PATH, embedEnabled } from "../embed/frame-session.js";
 import { signEmbedToken } from "../embed/token.js";
 import type { McpCaller, McpToolDeps } from "./server.js";
+import { TOOL_ANNOTATIONS } from "./tool-annotations.js";
 import { fail, ok } from "./tool-kit.js";
 
 /**
@@ -23,7 +24,7 @@ import { fail, ok } from "./tool-kit.js";
  * management roles); a page the caller cannot open reads "canvas not found".
  */
 export const createEmbedLinkDescriptor = {
-  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  annotations: TOOL_ANNOTATIONS.create_embed_link,
   description:
     "For the host app only: a single-use link, valid two minutes, that opens one published page in an embedded frame with the caller's own access. Never show it to a person or a model.",
   inputSchema: z.object({ id: z.string().describe("Canvas id.") }),

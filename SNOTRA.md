@@ -457,3 +457,14 @@ L'app des pages ajoute ces lignes, marquées `fork (snotra)` :
 | `apps/server/src/mcp/tool-descriptors.ts` | import de `PAGE_APP_URI` ; `_meta: { ui: { resourceUri: PAGE_APP_URI } }` sur `deploy_canvas`, `finalize_deploy`, `publish_draft`, `publish_changes` ; `slug` dans l'`outputSchema` de `publish_changes` |
 | `apps/server/src/mcp/server.ts` | import de `page-app.js` ; `registerPageApp(server, deps, caller)` après `registerEmbedTool` ; `pageResult(…)` au retour de `deploy_canvas`, `finalize_deploy`, `publish_changes` |
 | `apps/server/src/mcp/draft-tools.ts` | import de `pageResult` ; `pageResult(…)` au retour de `publish_draft` |
+
+Les annotations des outils ajoutent ces lignes, marquées `fork (snotra)` :
+
+| Fichier | Annotations des outils |
+|---|---|
+| `apps/server/src/mcp/tool-descriptors.ts` | import de `applyToolAnnotations` ; `applyToolAnnotations(descriptors)` juste après la table des descripteurs |
+
+Les annotations de l'amont (`read`, `add`, `change`, `external`) restent dans le fichier ;
+la table de `apps/server/src/mcp/tool-annotations.ts` les remplace au chargement, avant tout
+enregistrement et avant le calcul de `CATALOG_REVISION`. Un outil ajouté par l'amont sans
+ligne dans cette table fait échouer le typecheck (`satisfies Record<ToolName, …>`).
