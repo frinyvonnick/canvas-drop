@@ -116,6 +116,7 @@ qui ne touchent que `UPSTREAM.md` n'y figurent pas. Les fusions se lisent par
 - `dbbcd96a8` : fix(snotra): name pageAccess in the output schema of publish_changes
 - `1b6182b57` : fix(snotra): say a draft page is not published yet without reading its link
 - `f7b7aaf0f` : fix(snotra): say why the page app URI stays stable and guard the draft race (review)
+- `f506f42` : feat(snotra): give every MCP tool its title and explicit annotations
 
 ## 3. QA
 
@@ -673,6 +674,36 @@ Commit : `0ebe20b73` (test seul : le code de l'origine refusait déjà, vu rouge
 
 Commit : `0ebe20b73` — Test : aucun automate ; joué à la main en navigateur, dans Firefox et dans l'application Safari du Dock (le côté LibreChat, `CanvasPageLink` et `useRegisterAppPage`, a ses tests dans le fork LibreChat)
 
+### Fonctionnalité : chaque outil MCP déclare ses annotations
+
+Spec : [MCP 2025-11-25, Tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+et son schéma `ToolAnnotations`. Décision d'Yvonnick du 24/12 : l'hôte LibreChat choisira sa
+carte d'accord par défaut d'après ces annotations.
+
+#### Scénario : l'hôte lit des indices explicites sur chaque outil
+
+- Étant donné le serveur MCP de canvas-drop, intégration allumée
+- Quand l'hôte liste les outils
+- Alors chaque outil porte `annotations.title`, `readOnlyHint` et `openWorldHint` explicites, et chaque outil qui écrit (`readOnlyHint: false`) porte aussi `destructiveHint` et `idempotentHint` ; `verify_canvas`, inscrit seulement quand il est allumé, porte les siens dans sa table
+
+Commit : `f506f42` — Test : [`apps/server/src/mcp/tool-annotations.test.ts`](apps/server/src/mcp/tool-annotations.test.ts) (« lists every exposed tool with its explicit hints and a title » ; « declares every tool's hints explicitly, verify_canvas included »)
+
+#### Scénario : les indices suivent ce que fait l'outil
+
+- Étant donné les outils qui suppriment, restaurent, ajoutent ou ouvrent l'accès
+- Quand l'hôte lit leurs annotations
+- Alors `delete_canvas` est destructif et idempotent, `unpublish_canvas` destructif, `get_canvas`, `verify_canvas` et `create_embed_link` en lecture seule ; `create_canvas` ajoute seulement et n'est pas idempotent ; `unarchive_canvas` reste destructif comme dans l'amont, car il remet un lien en ligne (monde ouvert) ; `update_canvas` n'est pas idempotent (un mot de passe se hache à nouveau) ; `grant_access` est destructif (il peut abaisser un éditeur en lecteur), non idempotent et en monde ouvert (courriel) ; `regenerate_deploy_key` est destructif et non idempotent
+
+Commit : `f506f42` — Test : [`apps/server/src/mcp/tool-annotations.test.ts`](apps/server/src/mcp/tool-annotations.test.ts) (« marks the witness tools by what their handler does »)
+
+#### Scénario : jamais moins prudent que l'amont
+
+- Étant donné les annotations que l'amont écrit dans `tool-descriptors.ts`
+- Quand le fork les remplace par sa table
+- Alors aucun des 65 outils ne passe en lecture seule si l'amont ne l'y met pas, et `destructiveHint` comme `openWorldHint` restent vrais partout où l'amont les a vrais, sauf les exceptions nommées avec leur raison (aujourd'hui `remove_canvas_alias`, monde fermé : il retire un lien et n'écrit à personne)
+
+Commit : `f506f42` — Test : [`apps/server/src/mcp/tool-annotations.upstream.test.ts`](apps/server/src/mcp/tool-annotations.upstream.test.ts) (« is at least as cautious as upstream on every tool, but for the named exceptions » ; « keeps each named exception a real one »)
+
 ### Fonctionnalité : la documentation du fork
 
 #### Scénario : reprendre le fork sans la conversation
@@ -681,7 +712,7 @@ Commit : `0ebe20b73` — Test : aucun automate ; joué à la main en navigateur,
 - Quand il ouvre `SNOTRA.md`
 - Alors il y trouve le contrat de `create_embed_link`, de l'app des pages et de `verify_canvas`, les variables, le geste de prod de l'app des pages, les limites assumées, les tests et les points de branchement dans les fichiers de l'origine
 
-Commit : `2fafe2c`, `1ec2272`, `1883b2e`, `5be44f1`, `0ebe20b73` — Test : aucun
+Commit : `2fafe2c`, `1ec2272`, `1883b2e`, `5be44f1`, `0ebe20b73`, `f506f42` — Test : aucun
 
 ### Fonctionnalité : ce fichier reste juste
 
